@@ -8,6 +8,12 @@
 - 초기 admin 비밀번호 강제 변경 정책 유지
 - principal/accessor 기반으로 인증 사용자 식별(클라이언트 입력 userId 신뢰 금지)
 
+## 1.5) 로컬 secret 파일
+- 루트 `.env`: `0600`
+- `private-nas` CLI 설정 디렉터리: `$HOME/.config/private-nas`는 `0700`
+- CLI 설정 파일: `$HOME/.config/private-nas/.env`는 `0600`
+- symlink된 secret 파일은 사용하지 않음
+
 ## 2) 네트워크 신뢰 경계
 - `security.network.trusted-proxies` 최소 범위 유지
 - `security.vpn.allowed-subnets` 운영망 기준 최소화
@@ -29,6 +35,7 @@
 
 ## 6) 점검 체크리스트
 - [ ] `.env`에 weak/default secret 없음
+- [ ] `.env` 권한 `0600`, CLI config dir 권한 `0700`
 - [ ] trusted proxies 과도 설정 없음
 - [ ] CORS wildcard 없음
 - [ ] healthcheck 공개 범위 최소화 유지
