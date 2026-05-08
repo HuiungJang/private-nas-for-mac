@@ -20,9 +20,11 @@
 
 ## 3) Upgrade Procedure (Pinned Version)
 - `WG_EASY_VERSION` is pinned in `.env`.
+- For immutable pinning, use `WG_EASY_VERSION=<tag>@sha256:<64 hex chars>` so setup-time password
+  hashing and runtime Compose use the same image content.
 - Steps:
   1. Review upstream changelog.
-  2. Update `WG_EASY_VERSION` explicitly.
+  2. Update `WG_EASY_VERSION` explicitly. If using a digest, update both tag and digest together.
   3. `docker-compose pull && docker-compose up -d`.
   4. Validate peer connectivity and admin UI.
   5. Rollback by restoring previous version value if needed.

@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" >/dev/null 2>&1 && pwd)"
+
+# shellcheck source=scripts/lib/wgeasy.sh
+source "$SCRIPT_DIR/scripts/lib/wgeasy.sh"
+
 GREEN='\033[0;32m'
 BLUE='\033[0;34m'
 RED='\033[0;31m'
@@ -34,14 +39,16 @@ ensure_env_file() {
   read -r -p "Enter wg-easy image version [15]: " wg_easy_version
   wg_easy_version=${wg_easy_version:-15}
 
+  if ! wgeasy_validate_version "$wg_easy_version"; then
+    exit 1
+  fi
 
   read -r -p "Enter VPN Admin Password [admin123]: " wg_password
   wg_password=${wg_password:-admin123}
 
   print_info "Generating WireGuard admin password hash..."
-  raw_hash=$(docker run --rm --entrypoint node ghcr.io/wg-easy/wg-easy \
-    -e 'console.log(require("bcryptjs").hashSync(process.argv[1], 10))' "$wg_password")
-  wg_password_hash=$(echo "$raw_hash" | sed 's/\$/\$\$/g')
+  wg_password_hash=$(wgeasy_generate_compose_password_hash "$wg_password" "$wg_easy_version")
+  unset wg_password
 
   local default_volumes
   if [[ "$OSTYPE" == darwin* ]]; then
@@ -142,6 +149,10 @@ preflight_security_checks() {
 
   if [[ -z "$wg_easy_version" ]]; then
     print_err "WG_EASY_VERSION is missing in .env"
+    exit 1
+  fi
+
+  if ! wgeasy_validate_version "$wg_easy_version"; then
     exit 1
   fi
 

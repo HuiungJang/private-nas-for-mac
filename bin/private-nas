@@ -12,6 +12,9 @@ while [ -h "$SOURCE" ]; do
 done
 INSTALL_DIR="$( cd -P "$( dirname "$SOURCE" )/.." >/dev/null 2>&1 && pwd )"
 
+# shellcheck source=scripts/lib/wgeasy.sh
+source "$INSTALL_DIR/scripts/lib/wgeasy.sh"
+
 # User Config Directory
 CONFIG_DIR="$HOME/.config/private-nas"
 ENV_FILE="$CONFIG_DIR/.env"
@@ -54,15 +57,20 @@ setup() {
     DEFAULT_HOST=$(curl -s ifconfig.me || echo "localhost")
     read -p "Public IP/Hostname [${DEFAULT_HOST}]: " WG_HOST
     WG_HOST=${WG_HOST:-$DEFAULT_HOST}
+
+    read -p "wg-easy image version [15]: " WG_EASY_VERSION
+    WG_EASY_VERSION=${WG_EASY_VERSION:-15}
+
+    if ! wgeasy_validate_version "$WG_EASY_VERSION"; then
+        exit 1
+    fi
     
     read -p "VPN Admin Password [admin123]: " WG_PASSWORD
     WG_PASSWORD=${WG_PASSWORD:-admin123}
     
     echo "Generating password hash..."
-    # Generate bcrypt hash using node directly to ensure clean output
-    RAW_HASH=$(docker run --rm --entrypoint node ghcr.io/wg-easy/wg-easy -e 'console.log(require("bcryptjs").hashSync(process.argv[1], 10))' "$WG_PASSWORD")
-    # Escape $ characters for docker-compose (replace $ with $$)
-    WG_PASSWORD_HASH=$(echo "$RAW_HASH" | sed 's/\$/\$\$/g')
+    WG_PASSWORD_HASH=$(wgeasy_generate_compose_password_hash "$WG_PASSWORD" "$WG_EASY_VERSION") || exit 1
+    unset WG_PASSWORD
     
     if [[ "$OSTYPE" == "darwin"* ]]; then
         DEFAULT_VOLUMES="/Volumes"
@@ -74,6 +82,7 @@ setup() {
     
     cat > "$ENV_FILE" <<EOF
 WG_HOST=${WG_HOST}
+WG_EASY_VERSION=${WG_EASY_VERSION}
 WG_PASSWORD_HASH=${WG_PASSWORD_HASH}
 HOST_VOLUMES_PATH=${HOST_VOLUMES_PATH}
 EOF
@@ -85,6 +94,12 @@ start() {
     if [ ! -f "$ENV_FILE" ]; then
         echo "Configuration not found. Running setup..."
         setup
+    fi
+
+    WG_EASY_VERSION=$(awk -F'=' '$1=="WG_EASY_VERSION"{print substr($0, index($0,"=")+1)}' "$ENV_FILE" | tail -n1)
+    if ! wgeasy_validate_version "$WG_EASY_VERSION"; then
+        echo -e "${RED}WG_EASY_VERSION is missing or invalid in $ENV_FILE. Run 'private-nas setup'.${NC}"
+        exit 1
     fi
     
     echo -e "${BLUE}Starting Private NAS...${NC}"
