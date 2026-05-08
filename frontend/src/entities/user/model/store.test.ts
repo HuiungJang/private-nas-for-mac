@@ -1,9 +1,11 @@
-import {beforeEach, describe, expect, it} from 'vitest';
-import {useAuthStore} from './store';
+import { beforeEach, describe, expect, it } from 'vitest';
+import { useAuthStore } from './store';
 
 describe('Auth Store', () => {
   beforeEach(() => {
-    useAuthStore.setState({token: null, isAuthenticated: false, mustChangePassword: false});
+    useAuthStore.setState({ token: null, isAuthenticated: false, mustChangePassword: false });
+    sessionStorage.clear();
+    localStorage.clear();
   });
 
   it('should have initial state', () => {
@@ -22,7 +24,7 @@ describe('Auth Store', () => {
     expect(state.mustChangePassword).toBe(true);
 
     // Check persist storage
-    const stored = JSON.parse(localStorage.getItem('auth-storage') || '{}');
+    const stored = JSON.parse(sessionStorage.getItem('auth-storage') || '{}');
     expect(stored.state.token).toBe('fake-token');
     expect(stored.state.mustChangePassword).toBe(true);
   });
@@ -40,7 +42,7 @@ describe('Auth Store', () => {
     expect(state.isAuthenticated).toBe(false);
     expect(state.mustChangePassword).toBe(false);
 
-    const stored = JSON.parse(localStorage.getItem('auth-storage') || '{}');
+    const stored = JSON.parse(sessionStorage.getItem('auth-storage') || '{}');
     expect(stored.state.token).toBeNull();
     expect(stored.state.mustChangePassword).toBe(false);
   });

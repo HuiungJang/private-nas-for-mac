@@ -1,8 +1,16 @@
-import {useMutation, useQueryClient} from '@tanstack/react-query';
-import {fileApi} from '@/entities/file/api/fileApi';
-import {useNotificationStore} from '@/shared/model/useNotificationStore';
-import {useTaskCenterStore} from '@/shared/model/useTaskCenterStore';
-import {queryKeys} from '@/shared/model/queryKeys';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
+import type { QueryKey } from '@tanstack/react-query';
+import { fileApi } from '@/entities/file/api/fileApi';
+import type { DirectoryListing } from '@/entities/file/model/types';
+import { useNotificationStore } from '@/shared/model/useNotificationStore';
+import { useTaskCenterStore } from '@/shared/model/useTaskCenterStore';
+import { queryKeys } from '@/shared/model/queryKeys';
+import { debugUploadLog } from '@/shared/debug/debugFlags';
+
+type FilesSnapshot = Array<[QueryKey, DirectoryListing | undefined]>;
+
+const getErrorMessage = (error: unknown, fallback: string) =>
+  error instanceof Error ? error.message : fallback;
 
 export const useFileActions = () => {
   const queryClient = useQueryClient();
@@ -13,35 +21,38 @@ export const useFileActions = () => {
 
   const deleteFilesMutation = useMutation({
     mutationFn: async (paths: string[]) => {
-      const taskId = startTask({type: 'file.delete', count: paths.length});
+      const taskId = startTask({ type: 'file.delete', count: paths.length });
       try {
         const result = await fileApi.deleteFiles(paths);
         completeTask(taskId);
-        return {result, taskId, paths};
-      } catch (e: any) {
-        failTask(taskId, e?.message || 'Delete failed');
+        return { result, taskId, paths };
+      } catch (e: unknown) {
+        failTask(taskId, getErrorMessage(e, 'Delete failed'));
         throw e;
       }
     },
     onMutate: async (paths) => {
-      await queryClient.cancelQueries({queryKey: queryKeys.files(), exact: false});
-      const snapshots = queryClient.getQueriesData({queryKey: queryKeys.files(), exact: false});
+      await queryClient.cancelQueries({ queryKey: queryKeys.files(), exact: false });
+      const snapshots: FilesSnapshot = queryClient.getQueriesData<DirectoryListing>({
+        queryKey: queryKeys.files(),
+        exact: false,
+      });
 
-      snapshots.forEach(([key, data]: any) => {
+      snapshots.forEach(([key, data]) => {
         if (!data?.items) return;
-        queryClient.setQueryData(key, {
+        queryClient.setQueryData<DirectoryListing>(key, {
           ...data,
-          items: data.items.filter((item: any) => !paths.includes(item.path)),
+          items: data.items.filter((item) => !paths.includes(item.path)),
         });
       });
 
-      return {snapshots};
+      return { snapshots };
     },
     onError: (_err, _vars, context) => {
-      context?.snapshots?.forEach(([key, data]: any) => queryClient.setQueryData(key, data));
+      context?.snapshots?.forEach(([key, data]) => queryClient.setQueryData(key, data));
     },
     onSuccess: (payload) => {
-      queryClient.invalidateQueries({queryKey: queryKeys.files(), exact: false});
+      queryClient.invalidateQueries({ queryKey: queryKeys.files(), exact: false });
       const failedCount = payload.result.failed.length;
       if (failedCount > 0) {
         showNotification(`Delete completed with ${failedCount} failure(s)`, 'error');
@@ -52,37 +63,50 @@ export const useFileActions = () => {
   });
 
   const uploadFileMutation = useMutation({
-    mutationFn: async ({file, directory}: { file: File; directory: string }) => {
-      const taskId = startTask({type: 'file.upload', fileName: file.name});
+    mutationFn: async ({ file, directory }: { file: File; directory: string }) => {
+      const taskId = startTask({ type: 'file.upload', fileName: file.name });
+      debugUploadLog('action:upload:start', {
+        directory,
+        name: file.name,
+        size: file.size,
+        type: file.type,
+      });
       try {
         const result = await fileApi.uploadFile(file, directory);
         completeTask(taskId);
+        debugUploadLog('action:upload:success', { directory, name: file.name });
         return result;
-      } catch (e: any) {
-        failTask(taskId, e?.message || 'Upload failed');
+      } catch (e: unknown) {
+        const message = getErrorMessage(e, 'Upload failed');
+        failTask(taskId, message);
+        debugUploadLog('action:upload:error', {
+          directory,
+          name: file.name,
+          message,
+        });
         throw e;
       }
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({queryKey: queryKeys.files(), exact: false});
+      queryClient.invalidateQueries({ queryKey: queryKeys.files(), exact: false });
       showNotification('File uploaded successfully', 'success');
     },
   });
 
   const createDirectoryMutation = useMutation({
-    mutationFn: async ({parentPath, name}: { parentPath: string; name: string }) => {
-      const taskId = startTask({type: 'file.mkdir', fileName: name});
+    mutationFn: async ({ parentPath, name }: { parentPath: string; name: string }) => {
+      const taskId = startTask({ type: 'file.mkdir', fileName: name });
       try {
         const result = await fileApi.createDirectory(parentPath, name);
         completeTask(taskId);
         return result;
-      } catch (e: any) {
-        failTask(taskId, e?.message || 'Create folder failed');
+      } catch (e: unknown) {
+        failTask(taskId, getErrorMessage(e, 'Create folder failed'));
         throw e;
       }
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({queryKey: queryKeys.files(), exact: false});
+      queryClient.invalidateQueries({ queryKey: queryKeys.files(), exact: false });
       showNotification('Folder created successfully', 'success');
     },
   });
@@ -97,8 +121,8 @@ export const useFileActions = () => {
         try {
           await fileApi.moveFile(move.sourcePath, move.destinationPath);
           successCount += 1;
-        } catch (e: any) {
-          failures.push({sourcePath: move.sourcePath, reason: e?.message || 'Move failed'});
+        } catch (e: unknown) {
+          failures.push({ sourcePath: move.sourcePath, reason: getErrorMessage(e, 'Move failed') });
         }
       }
 
@@ -108,10 +132,10 @@ export const useFileActions = () => {
         completeTask(taskId);
       }
 
-      return {successCount, failures, total: moves.length};
+      return { successCount, failures, total: moves.length };
     },
-    onSuccess: ({successCount, failures, total}) => {
-      queryClient.invalidateQueries({queryKey: queryKeys.files(), exact: false});
+    onSuccess: ({ successCount, failures, total }) => {
+      queryClient.invalidateQueries({ queryKey: queryKeys.files(), exact: false });
       if (failures.length > 0) {
         showNotification(`Moved ${successCount}/${total}. ${failures.length} failed`, 'error');
       } else {
@@ -121,38 +145,53 @@ export const useFileActions = () => {
   });
 
   const moveFileMutation = useMutation({
-    mutationFn: async ({sourcePath, destinationPath}: { sourcePath: string; destinationPath: string }) => {
-      const taskId = startTask({type: 'file.move', sourcePath, destinationPath});
+    mutationFn: async ({
+      sourcePath,
+      destinationPath,
+    }: {
+      sourcePath: string;
+      destinationPath: string;
+    }) => {
+      const taskId = startTask({ type: 'file.move', sourcePath, destinationPath });
       try {
         const result = await fileApi.moveFile(sourcePath, destinationPath);
         completeTask(taskId);
-        return {result, sourcePath, destinationPath};
-      } catch (e: any) {
-        failTask(taskId, e?.message || 'Move failed');
+        return { result, sourcePath, destinationPath };
+      } catch (e: unknown) {
+        failTask(taskId, getErrorMessage(e, 'Move failed'));
         throw e;
       }
     },
-    onMutate: async ({sourcePath, destinationPath}) => {
-      await queryClient.cancelQueries({queryKey: queryKeys.files(), exact: false});
-      const snapshots = queryClient.getQueriesData({queryKey: queryKeys.files(), exact: false});
+    onMutate: async ({ sourcePath, destinationPath }) => {
+      await queryClient.cancelQueries({ queryKey: queryKeys.files(), exact: false });
+      const snapshots: FilesSnapshot = queryClient.getQueriesData<DirectoryListing>({
+        queryKey: queryKeys.files(),
+        exact: false,
+      });
 
-      snapshots.forEach(([key, data]: any) => {
+      snapshots.forEach(([key, data]) => {
         if (!data?.items) return;
-        queryClient.setQueryData(key, {
+        queryClient.setQueryData<DirectoryListing>(key, {
           ...data,
-          items: data.items.map((item: any) =>
-            item.path === sourcePath ? {...item, path: destinationPath, name: destinationPath.split('/').pop() ?? item.name} : item
+          items: data.items.map((item) =>
+            item.path === sourcePath
+              ? {
+                  ...item,
+                  path: destinationPath,
+                  name: destinationPath.split('/').pop() ?? item.name,
+                }
+              : item
           ),
         });
       });
 
-      return {snapshots};
+      return { snapshots };
     },
     onError: (_err, _vars, context) => {
-      context?.snapshots?.forEach(([key, data]: any) => queryClient.setQueryData(key, data));
+      context?.snapshots?.forEach(([key, data]) => queryClient.setQueryData(key, data));
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({queryKey: queryKeys.files(), exact: false});
+      queryClient.invalidateQueries({ queryKey: queryKeys.files(), exact: false });
       showNotification('Files moved successfully', 'success');
     },
   });

@@ -1,19 +1,20 @@
-import type {TextFieldProps} from '@mui/material';
-import {styled, TextField} from '@mui/material';
+import type { TextFieldProps } from '@mui/material';
+import { styled, TextField } from '@mui/material';
+import { alpha } from '@mui/material/styles';
 
-const StyledTextField = styled(TextField)(({theme}) => ({
+const StyledTextField = styled(TextField)(({ theme }) => ({
   '& .MuiOutlinedInput-root': {
-    backgroundColor: '#ffffff',
-    borderRadius: 8,
+    backgroundColor: theme.palette.background.paper,
+    borderRadius: 999,
     '& fieldset': {
       borderColor: theme.palette.divider,
     },
     '&:hover fieldset': {
-      borderColor: '#b6c2d2',
+      borderColor: alpha(theme.palette.primary.main, 0.45),
     },
     '&.Mui-focused fieldset': {
       borderColor: theme.palette.primary.main,
-      boxShadow: '0 0 0 3px rgba(31, 111, 235, 0.15)',
+      boxShadow: `0 0 0 3px ${alpha(theme.palette.primary.main, 0.14)}`,
     },
     '& input': {
       padding: '10px 12px',

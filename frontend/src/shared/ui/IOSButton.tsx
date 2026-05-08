@@ -1,36 +1,42 @@
-import type {ButtonProps} from '@mui/material';
-import {Button, styled} from '@mui/material';
+import type { ButtonProps } from '@mui/material';
+import { Button, styled } from '@mui/material';
+import { alpha } from '@mui/material/styles';
 
 interface IOSButtonProps extends Omit<ButtonProps, 'variant'> {
   variant?: 'contained' | 'outlined' | 'text' | 'tonal';
 }
 
+interface StyledButtonProps {
+  appVariant?: 'tonal';
+}
+
 const StyledButton = styled(Button, {
-  shouldForwardProp: (prop) => prop !== 'variant',
-})<IOSButtonProps>(({theme, variant}) => ({
-  borderRadius: 8,
+  shouldForwardProp: (prop) => prop !== 'appVariant',
+})<StyledButtonProps>(({ theme, appVariant }) => ({
+  borderRadius: 999,
   textTransform: 'none',
   fontSize: '14px',
-  fontWeight: 600,
-  padding: '8px 14px',
+  fontWeight: 400,
+  padding: '8px 16px',
   boxShadow: 'none',
-  transition: 'all 0.15s ease-in-out',
+  transition: 'background-color 140ms ease, border-color 140ms ease, color 140ms ease',
 
   '&:active': {
-    transform: 'translateY(1px)',
+    transform: 'scale(0.98)',
   },
 
-  ...((variant as string) === 'tonal' && {
-    backgroundColor: '#edf2f7',
+  ...(appVariant === 'tonal' && {
+    backgroundColor: alpha(theme.palette.primary.main, 0.08),
     color: theme.palette.text.primary,
-    border: `1px solid ${theme.palette.divider}`,
+    border: `1px solid ${alpha(theme.palette.primary.main, 0.16)}`,
     '&:hover': {
-      backgroundColor: '#e2e8f0',
+      backgroundColor: alpha(theme.palette.primary.main, 0.12),
     },
   }),
 }));
 
-export const IOSButton = (props: IOSButtonProps) => {
-  const muiVariant = props.variant === 'tonal' ? 'contained' : props.variant;
-  return <StyledButton disableElevation {...props} variant={muiVariant as any}/>;
+export const IOSButton = ({ variant, ...props }: IOSButtonProps) => {
+  const appVariant = variant === 'tonal' ? 'tonal' : undefined;
+  const muiVariant: ButtonProps['variant'] = variant === 'tonal' ? 'contained' : variant;
+  return <StyledButton disableElevation {...props} appVariant={appVariant} variant={muiVariant} />;
 };

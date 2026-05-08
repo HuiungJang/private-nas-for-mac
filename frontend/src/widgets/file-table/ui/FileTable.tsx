@@ -20,6 +20,7 @@ import {
   useMediaQuery,
   useTheme,
 } from '@mui/material';
+import { alpha } from '@mui/material/styles';
 import type { FileNode } from '@/entities/file/model/types';
 import { AppCard } from '@/shared/ui';
 import { FileIcon } from '@/entities/file/ui/FileIcon';
@@ -55,10 +56,10 @@ const StyledTableRow = styled(TableRow)(({ theme }) => ({
   cursor: 'pointer',
   transition: 'background-color 0.15s',
   '&:hover': {
-    backgroundColor: `${theme.palette.primary.main}10 !important`,
+    backgroundColor: `${alpha(theme.palette.primary.main, 0.06)} !important`,
   },
   '&.Mui-selected': {
-    backgroundColor: `${theme.palette.primary.main}18 !important`,
+    backgroundColor: `${alpha(theme.palette.primary.main, 0.1)} !important`,
   },
 }));
 
@@ -66,15 +67,16 @@ const StyledTableCell = styled(TableCell)(({ theme }) => ({
   borderBottom: `1px solid ${theme.palette.divider}`,
   padding: '12px 16px',
   fontSize: '14px',
+  height: 64,
 }));
 
 const StyledHeaderCell = styled(TableCell)(({ theme }) => ({
   borderBottom: `1px solid ${theme.palette.divider}`,
-  backgroundColor: '#f8fafc',
+  backgroundColor: theme.palette.background.default,
   color: theme.palette.text.secondary,
   fontSize: '12px',
   textTransform: 'uppercase',
-  fontWeight: 700,
+  fontWeight: 600,
   letterSpacing: '0.4px',
   whiteSpace: 'nowrap',
 }));
@@ -86,15 +88,19 @@ const GridItemCard = styled(Box, {
   flexDirection: 'column',
   alignItems: 'center',
   padding: '14px',
-  borderRadius: '12px',
+  borderRadius: '18px',
   cursor: 'pointer',
   position: 'relative',
-  border: selected ? `2px solid ${theme.palette.primary.main}` : '2px solid transparent',
-  backgroundColor: selected ? theme.palette.action.selected : 'transparent',
-  transition: 'background-color 0.2s, border-color 0.2s, box-shadow 0.2s',
+  border: selected
+    ? `2px solid ${theme.palette.primary.main}`
+    : `2px solid ${alpha(theme.palette.text.primary, 0.06)}`,
+  backgroundColor: selected
+    ? alpha(theme.palette.primary.main, 0.08)
+    : theme.palette.background.paper,
+  transition: 'background-color 0.2s, border-color 0.2s',
   '&:hover': {
-    backgroundColor: `${theme.palette.primary.main}10`,
-    boxShadow: `0 0 0 1px ${theme.palette.primary.main}22 inset`,
+    backgroundColor: alpha(theme.palette.primary.main, 0.06),
+    borderColor: alpha(theme.palette.primary.main, 0.24),
   },
 }));
 
@@ -203,7 +209,7 @@ export const FileTable: React.FC<FileTableProps> = ({
   const handleDragOverDirectory = (event: React.DragEvent, directoryName: string) => {
     if (!onDropToDirectory) return;
     event.preventDefault();
-    setDragOverDir(directoryName);
+    setDragOverDir((prev) => (prev === directoryName ? prev : directoryName));
     event.dataTransfer.dropEffect = 'move';
   };
 
@@ -216,8 +222,14 @@ export const FileTable: React.FC<FileTableProps> = ({
     if (!raw) return;
 
     try {
-      const names = JSON.parse(raw) as string[];
-      if (!Array.isArray(names) || names.length === 0) return;
+      const names: unknown = JSON.parse(raw);
+      if (
+        !Array.isArray(names) ||
+        names.length === 0 ||
+        !names.every((name) => typeof name === 'string')
+      ) {
+        return;
+      }
       onDropToDirectory(names, directoryName);
     } catch {
       // ignore invalid payload
@@ -353,7 +365,6 @@ export const FileTable: React.FC<FileTableProps> = ({
                       ? {
                           outline: `2px dashed ${theme.palette.primary.main}`,
                           backgroundColor: `${theme.palette.primary.main}14`,
-                          boxShadow: `0 0 0 2px ${theme.palette.primary.main}22 inset`,
                         }
                       : undefined
                   }
@@ -408,6 +419,15 @@ export const FileTable: React.FC<FileTableProps> = ({
   }
 
   // Desktop View: Table (List)
+  const virtualRows = tableVirtualizer.getVirtualItems();
+  const tableRows =
+    virtualRows.length > 0
+      ? virtualRows.map((virtualRow) => ({
+          file: files[virtualRow.index],
+          index: virtualRow.index,
+        }))
+      : renderedFiles.map((file, index) => ({ file, index }));
+
   return (
     <TableContainer
       ref={tableContainerRef}
@@ -432,17 +452,21 @@ export const FileTable: React.FC<FileTableProps> = ({
           </TableRow>
         </TableHead>
         <TableBody>
-          {tableVirtualizer.getVirtualItems().length > 0 && (
+          {virtualRows.length > 0 && (
             <TableRow>
               <TableCell
-                colSpan={3 + Number(visibleColumns.size) + Number(visibleColumns.date) + Number(visibleColumns.owner)}
-                sx={{ height: tableVirtualizer.getVirtualItems()[0].start, p: 0, border: 0 }}
+                colSpan={
+                  3 +
+                  Number(visibleColumns.size) +
+                  Number(visibleColumns.date) +
+                  Number(visibleColumns.owner)
+                }
+                sx={{ height: virtualRows[0].start, p: 0, border: 0 }}
               />
             </TableRow>
           )}
 
-          {tableVirtualizer.getVirtualItems().map((virtualRow) => {
-            const file = files[virtualRow.index];
+          {tableRows.map(({ file, index }) => {
             const isSelected = selectedFiles.has(file.name);
             return (
               <StyledTableRow
@@ -458,7 +482,7 @@ export const FileTable: React.FC<FileTableProps> = ({
                 onDrop={(e) => file.type === 'DIRECTORY' && handleDropDirectory(e, file.name)}
                 onDoubleClick={() => handleRowClick(file)}
                 onClick={(e) =>
-                  handleSelect(file.name, virtualRow.index, {
+                  handleSelect(file.name, index, {
                     shiftKey: e.shiftKey,
                     toggleKey: e.metaKey || e.ctrlKey,
                   })
@@ -482,7 +506,7 @@ export const FileTable: React.FC<FileTableProps> = ({
                     onChange={(e) => {
                       e.stopPropagation();
                       const native = e.nativeEvent as MouseEvent;
-                      handleSelect(file.name, virtualRow.index, {
+                      handleSelect(file.name, index, {
                         shiftKey: native.shiftKey,
                         toggleKey: native.metaKey || native.ctrlKey,
                       });
@@ -496,7 +520,17 @@ export const FileTable: React.FC<FileTableProps> = ({
                     <FileIcon name={file.name} type={file.type} />
                   )}
                 </StyledTableCell>
-                <StyledTableCell component="th" scope="row" sx={{ fontWeight: 500 }}>
+                <StyledTableCell
+                  component="th"
+                  scope="row"
+                  sx={{
+                    fontWeight: 500,
+                    maxWidth: 420,
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    whiteSpace: 'nowrap',
+                  }}
+                >
                   {file.name}
                 </StyledTableCell>
                 {visibleColumns.size && (
@@ -520,16 +554,17 @@ export const FileTable: React.FC<FileTableProps> = ({
             );
           })}
 
-          {tableVirtualizer.getVirtualItems().length > 0 && (
+          {virtualRows.length > 0 && (
             <TableRow>
               <TableCell
-                colSpan={3 + Number(visibleColumns.size) + Number(visibleColumns.date) + Number(visibleColumns.owner)}
+                colSpan={
+                  3 +
+                  Number(visibleColumns.size) +
+                  Number(visibleColumns.date) +
+                  Number(visibleColumns.owner)
+                }
                 sx={{
-                  height:
-                    tableVirtualizer.getTotalSize() -
-                    tableVirtualizer.getVirtualItems()[
-                      tableVirtualizer.getVirtualItems().length - 1
-                    ].end,
+                  height: tableVirtualizer.getTotalSize() - virtualRows[virtualRows.length - 1].end,
                   p: 0,
                   border: 0,
                 }}

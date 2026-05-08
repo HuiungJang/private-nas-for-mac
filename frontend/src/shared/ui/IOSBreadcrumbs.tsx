@@ -1,9 +1,10 @@
 import React from 'react';
-import {Box, Breadcrumbs, Link, styled, Typography} from '@mui/material';
+import { Box, Breadcrumbs, Link, styled, Typography } from '@mui/material';
+import { alpha } from '@mui/material/styles';
 import NavigateNextIcon from '@mui/icons-material/NavigateNext';
-import type {PathNode} from '@/entities/file/model/types';
+import type { PathNode } from '@/entities/file/model/types';
 
-const StyledBreadcrumbs = styled(Breadcrumbs)(({theme}) => ({
+const StyledBreadcrumbs = styled(Breadcrumbs)(({ theme }) => ({
   '& .MuiBreadcrumbs-separator': {
     color: theme.palette.text.secondary,
     marginLeft: 8,
@@ -27,17 +28,19 @@ const ScrollContainer = styled(Box)({
   scrollbarWidth: 'none',
 });
 
-const StyledLink = styled(Link)(({theme}) => ({
+const StyledLink = styled(Link)(({ theme }) => ({
   display: 'flex',
   alignItems: 'center',
-  color: theme.palette.primary.main, // iOS Blue
+  color: theme.palette.primary.main,
   textDecoration: 'none',
-  fontSize: '15px',
-  fontWeight: 500,
+  fontSize: '14px',
+  fontWeight: 400,
+  borderRadius: 999,
+  padding: '4px 8px',
   cursor: 'pointer',
-  transition: 'opacity 0.2s',
+  transition: 'background-color 140ms ease, color 140ms ease',
   '&:hover': {
-    opacity: 0.7,
+    backgroundColor: alpha(theme.palette.primary.main, 0.06),
     textDecoration: 'none',
   },
   '&:active': {
@@ -45,7 +48,7 @@ const StyledLink = styled(Link)(({theme}) => ({
   },
 }));
 
-const CurrentPathText = styled(Typography)(({theme}) => ({
+const CurrentPathText = styled(Typography)(({ theme }) => ({
   color: theme.palette.text.primary,
   fontSize: '17px',
   fontWeight: 600,
@@ -56,39 +59,39 @@ interface IOSBreadcrumbsProps {
   onNavigate: (path: string) => void;
 }
 
-export const IOSBreadcrumbs: React.FC<IOSBreadcrumbsProps> = ({breadcrumbs, onNavigate}) => {
+export const IOSBreadcrumbs: React.FC<IOSBreadcrumbsProps> = ({ breadcrumbs, onNavigate }) => {
   return (
-      <ScrollContainer>
+    <ScrollContainer>
       <StyledBreadcrumbs
-          separator={
-            <NavigateNextIcon fontSize="small" sx={{color: 'text.secondary', opacity: 0.5}}/>
-          }
-          aria-label="breadcrumb"
+        separator={
+          <NavigateNextIcon fontSize="small" sx={{ color: 'text.secondary', opacity: 0.5 }} />
+        }
+        aria-label="breadcrumb"
       >
         {breadcrumbs.map((node, index) => {
           const isLast = index === breadcrumbs.length - 1;
 
           if (isLast) {
             return (
-                <CurrentPathText key={node.path} aria-current="page">
-                  {node.name}
-                </CurrentPathText>
+              <CurrentPathText key={node.path} aria-current="page">
+                {node.name}
+              </CurrentPathText>
             );
           }
 
           return (
-              <StyledLink
-                  key={node.path}
-                  onClick={(e) => {
-                    e.preventDefault();
-                    onNavigate(node.path);
-                  }}
-              >
-                {node.name}
-              </StyledLink>
+            <StyledLink
+              key={node.path}
+              onClick={(e) => {
+                e.preventDefault();
+                onNavigate(node.path);
+              }}
+            >
+              {node.name}
+            </StyledLink>
           );
         })}
       </StyledBreadcrumbs>
-      </ScrollContainer>
+    </ScrollContainer>
   );
 };

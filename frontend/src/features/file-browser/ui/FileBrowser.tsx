@@ -23,6 +23,7 @@ import {
   Tooltip,
   Typography,
 } from '@mui/material';
+import { alpha } from '@mui/material/styles';
 import ViewListIcon from '@mui/icons-material/ViewList';
 import GridViewIcon from '@mui/icons-material/GridView';
 import SearchIcon from '@mui/icons-material/Search';
@@ -41,7 +42,47 @@ import { formatExactDateTime, formatRelativeDateTime } from '@/shared/lib/dateti
 
 type SortMode = 'name-asc' | 'name-desc' | 'date-desc' | 'date-asc';
 type FilterPreset = 'all' | 'recent' | 'large' | 'media' | 'documents';
+type VisibleColumns = {
+  size: boolean;
+  date: boolean;
+  owner: boolean;
+};
+
 const TRASH_PATH = '/.trash';
+const SORT_MODES = ['name-asc', 'name-desc', 'date-desc', 'date-asc'] as const;
+const FILTER_PRESETS = ['all', 'recent', 'large', 'media', 'documents'] as const;
+
+const isSortMode = (value: unknown): value is SortMode =>
+  typeof value === 'string' && (SORT_MODES as readonly string[]).includes(value);
+
+const isFilterPreset = (value: unknown): value is FilterPreset =>
+  typeof value === 'string' && (FILTER_PRESETS as readonly string[]).includes(value);
+
+const parseStringArrayPreference = (key: string): string[] => {
+  try {
+    const value = JSON.parse(localStorage.getItem(key) ?? '[]');
+    return Array.isArray(value) && value.every((item) => typeof item === 'string') ? value : [];
+  } catch {
+    return [];
+  }
+};
+
+const parseVisibleColumnsPreference = (): VisibleColumns => {
+  const defaults = { size: true, date: true, owner: window.innerWidth >= 900 };
+
+  try {
+    const value = JSON.parse(localStorage.getItem('fileBrowser.visibleColumns') ?? '{}');
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return defaults;
+    const record = value as Partial<Record<keyof VisibleColumns, unknown>>;
+    return {
+      size: typeof record.size === 'boolean' ? record.size : defaults.size,
+      date: typeof record.date === 'boolean' ? record.date : defaults.date,
+      owner: typeof record.owner === 'boolean' ? record.owner : defaults.owner,
+    };
+  } catch {
+    return defaults;
+  }
+};
 
 const sortFiles = (items: FileNode[], mode: SortMode) => {
   const sorted = [...items];
@@ -60,6 +101,11 @@ const sortFiles = (items: FileNode[], mode: SortMode) => {
   });
 
   return sorted;
+};
+
+const joinPath = (base: string, name: string) => {
+  const normalizedBase = base === '/' ? '' : base.replace(/\/$/, '');
+  return `${normalizedBase}/${name}`;
 };
 
 export const FileBrowser: React.FC = () => {
@@ -86,26 +132,11 @@ export const FileBrowser: React.FC = () => {
   const [activeTabId, setActiveTabId] = React.useState('tab-1');
   const [sortMode, setSortMode] = React.useState<SortMode>(() => {
     const saved = localStorage.getItem('fileBrowser.sortMode');
-    if (
-      saved === 'name-asc' ||
-      saved === 'name-desc' ||
-      saved === 'date-desc' ||
-      saved === 'date-asc'
-    )
-      return saved;
-    return 'name-asc';
+    return isSortMode(saved) ? saved : 'name-asc';
   });
   const [filterPreset, setFilterPreset] = React.useState<FilterPreset>(() => {
     const saved = localStorage.getItem('fileBrowser.filterPreset');
-    if (
-      saved === 'all' ||
-      saved === 'recent' ||
-      saved === 'large' ||
-      saved === 'media' ||
-      saved === 'documents'
-    )
-      return saved;
-    return 'all';
+    return isFilterPreset(saved) ? saved : 'all';
   });
   const [showPresetHint, setShowPresetHint] = React.useState(() => {
     return localStorage.getItem('fileBrowser.presetHintDismissed') !== 'true';
@@ -118,48 +149,37 @@ export const FileBrowser: React.FC = () => {
     sourceNames: string[];
     targetDirectoryName: string;
   } | null>(null);
-  const [favorites, setFavorites] = React.useState<string[]>(() => {
-    try {
-      return JSON.parse(localStorage.getItem('fileBrowser.favorites') ?? '[]');
-    } catch {
-      return [];
-    }
-  });
-  const [recentPaths, setRecentPaths] = React.useState<string[]>(() => {
-    try {
-      return JSON.parse(localStorage.getItem('fileBrowser.recentPaths') ?? '[]');
-    } catch {
-      return [];
-    }
-  });
+  const [favorites, setFavorites] = React.useState<string[]>(() =>
+    parseStringArrayPreference('fileBrowser.favorites')
+  );
+  const [recentPaths, setRecentPaths] = React.useState<string[]>(() =>
+    parseStringArrayPreference('fileBrowser.recentPaths')
+  );
   const [selectionAnchorIndex, setSelectionAnchorIndex] = React.useState<number | null>(null);
   const [showHiddenFiles, setShowHiddenFiles] = React.useState(() => {
     return localStorage.getItem('fileBrowser.showHiddenFiles') === 'true';
   });
-  const [visibleColumns, setVisibleColumns] = React.useState(() => {
-    try {
-      const saved = JSON.parse(localStorage.getItem('fileBrowser.visibleColumns') ?? '{}');
-      return {
-        size: saved.size ?? true,
-        date: saved.date ?? true,
-        owner: saved.owner ?? window.innerWidth >= 900,
-      };
-    } catch {
-      return { size: true, date: true, owner: window.innerWidth >= 900 };
-    }
-  });
+  const [visibleColumns, setVisibleColumns] = React.useState<VisibleColumns>(
+    parseVisibleColumnsPreference
+  );
   const [isMoveModalOpen, setIsMoveModalOpen] = React.useState(false);
   const [renameTarget, setRenameTarget] = React.useState<FileNode | null>(null);
   const [renameValue, setRenameValue] = React.useState('');
   const { moveFilesBatch, uploadFile, deleteFiles, createDirectory } = useFileActions();
   const showNotification = useNotificationStore((s) => s.showNotification);
+  const [recentFilterTimestamp, setRecentFilterTimestamp] = React.useState<number | null>(null);
 
   const isTrashView = currentPath === TRASH_PATH;
+
+  React.useEffect(() => {
+    if (filterPreset === 'recent') {
+      setRecentFilterTimestamp(Date.now());
+    }
+  }, [data?.items, filterPreset]);
 
   const visibleFiles = React.useMemo(() => {
     if (!data?.items) return [];
 
-    const now = Date.now();
     const filtered = data.items.filter((item) => {
       const q = searchQuery.trim().toLowerCase();
       if (q && !item.name.toLowerCase().includes(q)) return false;
@@ -171,7 +191,10 @@ export const FileBrowser: React.FC = () => {
       }
 
       if (filterPreset === 'recent') {
-        return now - new Date(item.lastModified).getTime() <= 1000 * 60 * 60 * 24 * 7;
+        if (recentFilterTimestamp === null) return true;
+        return (
+          recentFilterTimestamp - new Date(item.lastModified).getTime() <= 1000 * 60 * 60 * 24 * 7
+        );
       }
       if (filterPreset === 'large') {
         return item.type === 'FILE' && item.size >= 100 * 1024 * 1024;
@@ -186,7 +209,7 @@ export const FileBrowser: React.FC = () => {
     });
 
     return sortFiles(filtered, sortMode);
-  }, [data?.items, searchQuery, sortMode, filterPreset, showHiddenFiles]);
+  }, [data?.items, searchQuery, sortMode, filterPreset, showHiddenFiles, recentFilterTimestamp]);
 
   const handleSelectionIntent = (
     name: string,
@@ -242,73 +265,6 @@ export const FileBrowser: React.FC = () => {
   React.useEffect(() => {
     setTabs((prev) => prev.map((t) => (t.id === activeTabId ? { ...t, path: currentPath } : t)));
   }, [activeTabId, currentPath]);
-
-  React.useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      const target = event.target as HTMLElement | null;
-      const isTyping =
-        target?.tagName === 'INPUT' || target?.tagName === 'TEXTAREA' || target?.isContentEditable;
-      if (isTyping) return;
-
-      const focusedIndex = focusedFile
-        ? visibleFiles.findIndex((file) => file.name === focusedFile.name)
-        : -1;
-
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'a') {
-        event.preventDefault();
-        handleSelectionChange(new Set(visibleFiles.map((file) => file.name)));
-        return;
-      }
-
-      if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-        event.preventDefault();
-        if (visibleFiles.length === 0) return;
-
-        const delta = event.key === 'ArrowDown' ? 1 : -1;
-        const nextIndex =
-          focusedIndex < 0 ? 0 : Math.min(visibleFiles.length - 1, Math.max(0, focusedIndex + delta));
-        const nextFile = visibleFiles[nextIndex];
-        if (!nextFile) return;
-        setFocusedFile(nextFile);
-        handleSelectionChange(new Set([nextFile.name]));
-        return;
-      }
-
-      if (event.key === ' ' && focusedFile) {
-        event.preventDefault();
-        const next = new Set(selectedFiles);
-        if (next.has(focusedFile.name)) next.delete(focusedFile.name);
-        else next.add(focusedFile.name);
-        handleSelectionChange(next);
-        return;
-      }
-
-      if (event.key === 'Delete' && selectedFiles.size > 0) {
-        event.preventDefault();
-        void handleDeleteSelection();
-      }
-
-      if (event.key === 'F2' && focusedFile && selectedFiles.size <= 1) {
-        event.preventDefault();
-        setRenameTarget(focusedFile);
-        setRenameValue(focusedFile.name);
-      }
-
-      if (event.key === 'Enter' && focusedFile?.type === 'DIRECTORY') {
-        event.preventDefault();
-        navigateTo(focusedFile.name);
-      }
-
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'c' && focusedFile) {
-        event.preventDefault();
-        void navigator.clipboard.writeText(focusedFile.name);
-        showNotification('Copied selected name', 'success');
-      }
-    };
-
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [focusedFile, selectedFiles, currentPath, isTrashView, visibleFiles, handleSelectionChange]);
 
   React.useEffect(() => {
     localStorage.setItem('fileBrowser.favorites', JSON.stringify(favorites));
@@ -412,31 +368,29 @@ export const FileBrowser: React.FC = () => {
 
   const closeContextMenu = () => setContextAnchor(null);
 
-  const joinPath = (base: string, name: string) => {
-    const normalizedBase = base === '/' ? '' : base.replace(/\/$/, '');
-    return `${normalizedBase}/${name}`;
-  };
-
   const getFocusedPath = () => (focusedFile ? joinPath(currentPath, focusedFile.name) : null);
 
-  const ensureTrashDirectory = async () => {
+  const ensureTrashDirectory = React.useCallback(async () => {
     try {
       await createDirectory({ parentPath: '/', name: '.trash' });
     } catch {
       // noop
     }
-  };
+  }, [createDirectory]);
 
-  const moveNamesToTrash = async (names: string[]) => {
-    if (names.length === 0) return;
-    await ensureTrashDirectory();
-    await moveFilesBatch(
-      names.map((name) => ({
-        sourcePath: joinPath(currentPath, name),
-        destinationPath: `${TRASH_PATH}/${name}`,
-      }))
-    );
-  };
+  const moveNamesToTrash = React.useCallback(
+    async (names: string[]) => {
+      if (names.length === 0) return;
+      await ensureTrashDirectory();
+      await moveFilesBatch(
+        names.map((name) => ({
+          sourcePath: joinPath(currentPath, name),
+          destinationPath: `${TRASH_PATH}/${name}`,
+        }))
+      );
+    },
+    [currentPath, ensureTrashDirectory, moveFilesBatch]
+  );
 
   const restoreNamesFromTrash = async (names: string[]) => {
     if (names.length === 0) return;
@@ -459,19 +413,6 @@ export const FileBrowser: React.FC = () => {
     }
 
     setContextAnchor(null);
-  };
-
-  const handleDeleteSelection = async () => {
-    const names = Array.from(selectedFiles);
-    if (names.length === 0) return;
-
-    if (isTrashView) {
-      await deleteFiles(names.map((name) => `${TRASH_PATH}/${name}`));
-    } else {
-      await moveNamesToTrash(names);
-    }
-
-    clearSelection();
   };
 
   const handleShareFocused = async () => {
@@ -571,28 +512,132 @@ export const FileBrowser: React.FC = () => {
     await refetch();
   };
 
+  React.useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      const isTyping =
+        target?.tagName === 'INPUT' || target?.tagName === 'TEXTAREA' || target?.isContentEditable;
+      if (isTyping) return;
+
+      const focusedIndex = focusedFile
+        ? visibleFiles.findIndex((file) => file.name === focusedFile.name)
+        : -1;
+
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'a') {
+        event.preventDefault();
+        handleSelectionChange(new Set(visibleFiles.map((file) => file.name)));
+        return;
+      }
+
+      if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+        event.preventDefault();
+        if (visibleFiles.length === 0) return;
+
+        const delta = event.key === 'ArrowDown' ? 1 : -1;
+        const nextIndex =
+          focusedIndex < 0
+            ? 0
+            : Math.min(visibleFiles.length - 1, Math.max(0, focusedIndex + delta));
+        const nextFile = visibleFiles[nextIndex];
+        if (!nextFile) return;
+        setFocusedFile(nextFile);
+        handleSelectionChange(new Set([nextFile.name]));
+        return;
+      }
+
+      if (event.key === ' ' && focusedFile) {
+        event.preventDefault();
+        const next = new Set(selectedFiles);
+        if (next.has(focusedFile.name)) next.delete(focusedFile.name);
+        else next.add(focusedFile.name);
+        handleSelectionChange(next);
+        return;
+      }
+
+      if (event.key === 'Delete' && selectedFiles.size > 0) {
+        event.preventDefault();
+        const names = Array.from(selectedFiles);
+        if (isTrashView) {
+          void deleteFiles(names.map((name) => `${TRASH_PATH}/${name}`)).then(() => {
+            clearSelection();
+          });
+        } else {
+          void moveNamesToTrash(names).then(() => {
+            clearSelection();
+          });
+        }
+      }
+
+      if (event.key === 'F2' && focusedFile && selectedFiles.size <= 1) {
+        event.preventDefault();
+        setRenameTarget(focusedFile);
+        setRenameValue(focusedFile.name);
+      }
+
+      if (event.key === 'Enter' && focusedFile?.type === 'DIRECTORY') {
+        event.preventDefault();
+        navigateTo(focusedFile.name);
+      }
+
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'c' && focusedFile) {
+        event.preventDefault();
+        void navigator.clipboard.writeText(focusedFile.name);
+        showNotification('Copied selected name', 'success');
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    focusedFile,
+    handleSelectionChange,
+    clearSelection,
+    deleteFiles,
+    isTrashView,
+    moveNamesToTrash,
+    navigateTo,
+    selectedFiles,
+    showNotification,
+    visibleFiles,
+  ]);
+
   return (
     <Box
       onDragOver={handleDragOverBrowser}
       onDragLeave={handleDragLeaveBrowser}
       onDrop={handleDropBrowser}
+      sx={{ display: 'flex', flexDirection: 'column', gap: 2 }}
     >
       <Stack
-        direction={{ xs: 'column', sm: 'row' }}
-        alignItems={{ xs: 'stretch', sm: 'center' }}
+        direction={{ xs: 'column', lg: 'row' }}
+        alignItems={{ xs: 'stretch', lg: 'center' }}
         justifyContent="space-between"
-        spacing={{ xs: 2, sm: 0 }}
-        mb={2}
+        spacing={2}
       >
-        <Typography variant="h4" component="h1" sx={{ fontWeight: 'bold' }}>
-          Files
-        </Typography>
+        <Box sx={{ minWidth: 0 }}>
+          <Typography
+            variant="h4"
+            component="h1"
+            sx={{ fontSize: { xs: 24, md: 28 }, fontWeight: 600, letterSpacing: 0 }}
+          >
+            Files
+          </Typography>
+          <Typography
+            variant="body2"
+            color="text.secondary"
+            sx={{ mt: 0.25, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+          >
+            {currentPath} · {visibleFiles.length} loaded item(s)
+          </Typography>
+        </Box>
 
         <Stack
           direction="row"
-          spacing={2}
+          spacing={1}
           alignItems="center"
-          justifyContent={{ xs: 'space-between', sm: 'flex-end' }}
+          justifyContent={{ xs: 'flex-start', lg: 'flex-end' }}
+          useFlexGap
+          flexWrap="wrap"
         >
           <FileActionsToolbar
             selectedFiles={selectedFiles}
@@ -607,6 +652,15 @@ export const FileBrowser: React.FC = () => {
             onChange={toggleViewMode}
             aria-label="view mode"
             size="small"
+            sx={{
+              bgcolor: 'background.paper',
+              borderRadius: 999,
+              '& .MuiToggleButtonGroup-grouped': {
+                borderRadius: '999px !important',
+                borderColor: 'divider',
+                px: 1.25,
+              },
+            }}
           >
             <ToggleButton value="list" aria-label="list view">
               <ViewListIcon />
@@ -618,7 +672,14 @@ export const FileBrowser: React.FC = () => {
         </Stack>
       </Stack>
 
-      <Paper variant="outlined" sx={{ mb: 2, p: 1.5, borderRadius: 2 }}>
+      <Paper
+        variant="outlined"
+        sx={{
+          p: 1,
+          borderRadius: 3,
+          bgcolor: 'background.paper',
+        }}
+      >
         <Stack direction="row" spacing={1} alignItems="center" sx={{ overflowX: 'auto' }}>
           {tabs.map((tab, i) => {
             const isActive = tab.id === activeTabId;
@@ -631,9 +692,10 @@ export const FileBrowser: React.FC = () => {
                   onDelete={tabs.length > 1 ? () => closeTab(tab.id) : undefined}
                   variant={isActive ? 'filled' : 'outlined'}
                   sx={{
-                    fontWeight: isActive ? 700 : 500,
-                    borderWidth: isActive ? 2 : 1,
+                    fontWeight: isActive ? 600 : 400,
+                    borderWidth: 1,
                     maxWidth: 280,
+                    bgcolor: isActive ? 'primary.main' : 'background.paper',
                     '& .MuiChip-label': {
                       overflow: 'hidden',
                       textOverflow: 'ellipsis',
@@ -644,15 +706,22 @@ export const FileBrowser: React.FC = () => {
               </Tooltip>
             );
           })}
-          <Button size="small" onClick={openNewTab}>
+          <Button size="small" onClick={openNewTab} variant="outlined">
             + New Tab
           </Button>
         </Stack>
       </Paper>
 
       {data && (
-        <Box mb={2}>
-          <Stack direction={{ xs: 'column', md: 'row' }} spacing={1} sx={{ mb: 1 }}>
+        <Paper
+          variant="outlined"
+          sx={{
+            p: 2,
+            borderRadius: 3,
+            bgcolor: (theme) => alpha(theme.palette.background.paper, 0.86),
+          }}
+        >
+          <Stack direction={{ xs: 'column', lg: 'row' }} spacing={1} sx={{ mb: 1 }}>
             <TextField
               size="small"
               label="Path"
@@ -671,7 +740,7 @@ export const FileBrowser: React.FC = () => {
               }}
               sx={{ flex: 1 }}
             />
-            <FormControl size="small" sx={{ minWidth: { xs: '100%', md: 220 } }}>
+            <FormControl size="small" sx={{ minWidth: { xs: '100%', lg: 220 } }}>
               <InputLabel id="recent-path-label">Recent</InputLabel>
               <Select
                 labelId="recent-path-label"
@@ -688,20 +757,18 @@ export const FileBrowser: React.FC = () => {
             </FormControl>
           </Stack>
           <AppBreadcrumbs breadcrumbs={data.breadcrumbs} onNavigate={navigateTo} />
-        </Box>
+        </Paper>
       )}
 
       {draggingCount > 0 && (
-        <Alert severity="info" sx={{ mb: 2 }}>
-          Dragging {draggingCount} item(s). Drop on a folder to move.
-        </Alert>
+        <Alert severity="info">Dragging {draggingCount} item(s). Drop on a folder to move.</Alert>
       )}
 
       {data && (
-        <Paper variant="outlined" sx={{ mb: 2, p: 1.5, borderRadius: 2 }}>
-          <Stack direction={{ xs: 'column', md: 'row' }} spacing={3}>
-            <Box sx={{ minWidth: { md: 240 } }}>
-              <Typography variant="subtitle2" sx={{ mb: 1 }}>
+        <Paper variant="outlined" sx={{ p: 2, borderRadius: 3 }}>
+          <Stack direction={{ xs: 'column', lg: 'row' }} spacing={3}>
+            <Box sx={{ minWidth: { lg: 240 } }}>
+              <Typography variant="subtitle2" sx={{ mb: 1, fontWeight: 600 }}>
                 Favorites
               </Typography>
               <Stack spacing={0.5}>
@@ -715,7 +782,7 @@ export const FileBrowser: React.FC = () => {
                       key={p}
                       size="small"
                       variant="text"
-                      sx={{ justifyContent: 'flex-start' }}
+                      sx={{ justifyContent: 'flex-start', maxWidth: '100%', overflow: 'hidden' }}
                       onClick={() => navigateToPath(p)}
                     >
                       {p}
@@ -724,8 +791,8 @@ export const FileBrowser: React.FC = () => {
                 )}
               </Stack>
             </Box>
-            <Box sx={{ minWidth: { md: 280 } }}>
-              <Typography variant="subtitle2" sx={{ mb: 1 }}>
+            <Box sx={{ minWidth: { lg: 280 } }}>
+              <Typography variant="subtitle2" sx={{ mb: 1, fontWeight: 600 }}>
                 Recent paths
               </Typography>
               <Stack spacing={0.5}>
@@ -734,7 +801,7 @@ export const FileBrowser: React.FC = () => {
                     key={p}
                     size="small"
                     variant="text"
-                    sx={{ justifyContent: 'flex-start' }}
+                    sx={{ justifyContent: 'flex-start', maxWidth: '100%', overflow: 'hidden' }}
                     onClick={() => navigateToPath(p)}
                   >
                     {p}
@@ -765,36 +832,40 @@ export const FileBrowser: React.FC = () => {
         </Paper>
       )}
 
-      {isDropzoneActive && (
-        <Alert severity="info" sx={{ mb: 2 }}>
-          Drop files to upload into current folder.
-        </Alert>
-      )}
+      {isDropzoneActive && <Alert severity="info">Drop files to upload into current folder.</Alert>}
 
       <Stack
-        direction={{ xs: 'column', md: 'row' }}
-        spacing={2}
-        mb={2}
-        alignItems={{ xs: 'stretch', md: 'center' }}
+        direction={{ xs: 'column', lg: 'row' }}
+        spacing={1}
+        alignItems={{ xs: 'stretch', lg: 'center' }}
+        sx={{
+          p: 1.5,
+          border: '1px solid',
+          borderColor: 'divider',
+          borderRadius: 3,
+          bgcolor: 'background.paper',
+        }}
       >
         <TextField
           size="small"
           placeholder="Search files"
           value={searchQuery}
           onChange={(e) => setSearchQuery(e.target.value)}
-          sx={{ minWidth: { xs: '100%', md: 260 } }}
+          sx={{ minWidth: { xs: '100%', lg: 260 } }}
           InputProps={{
             startAdornment: <SearchIcon fontSize="small" sx={{ mr: 1, color: 'text.secondary' }} />,
           }}
         />
 
-        <FormControl size="small" sx={{ minWidth: { xs: '100%', md: 180 } }}>
+        <FormControl size="small" sx={{ minWidth: { xs: '100%', lg: 180 } }}>
           <InputLabel id="file-sort-label">Sort</InputLabel>
           <Select
             labelId="file-sort-label"
             value={sortMode}
             label="Sort"
-            onChange={(e) => setSortMode(e.target.value as SortMode)}
+            onChange={(e) => {
+              if (isSortMode(e.target.value)) setSortMode(e.target.value);
+            }}
           >
             <MenuItem value="name-asc">Name (A-Z)</MenuItem>
             <MenuItem value="name-desc">Name (Z-A)</MenuItem>
@@ -803,13 +874,15 @@ export const FileBrowser: React.FC = () => {
           </Select>
         </FormControl>
 
-        <FormControl size="small" sx={{ minWidth: { xs: '100%', md: 190 } }}>
+        <FormControl size="small" sx={{ minWidth: { xs: '100%', lg: 190 } }}>
           <InputLabel id="file-preset-label">Preset</InputLabel>
           <Select
             labelId="file-preset-label"
             value={filterPreset}
             label="Preset"
-            onChange={(e) => setFilterPreset(e.target.value as FilterPreset)}
+            onChange={(e) => {
+              if (isFilterPreset(e.target.value)) setFilterPreset(e.target.value);
+            }}
           >
             <MenuItem value="all">All</MenuItem>
             <MenuItem value="recent">Recent changes (7d)</MenuItem>
@@ -865,7 +938,6 @@ export const FileBrowser: React.FC = () => {
       {showPresetHint && (
         <Alert
           severity="info"
-          sx={{ mb: 2 }}
           action={
             <Button size="small" color="inherit" onClick={() => setShowPresetHint(false)}>
               Got it
@@ -877,7 +949,7 @@ export const FileBrowser: React.FC = () => {
         </Alert>
       )}
 
-      <Stack direction="row" spacing={1} sx={{ mb: 2, overflowX: 'auto' }}>
+      <Stack direction="row" spacing={1} sx={{ overflowX: 'auto' }}>
         {(
           [
             { key: 'recent', label: 'Recent (7d)' },
@@ -905,7 +977,12 @@ export const FileBrowser: React.FC = () => {
       {selectedFiles.size > 0 && (
         <Paper
           variant="outlined"
-          sx={{ mb: 2, p: 1.5, backgroundColor: 'primary.50', borderRadius: 2 }}
+          sx={{
+            p: 1.5,
+            backgroundColor: (theme) => alpha(theme.palette.primary.main, 0.08),
+            borderColor: (theme) => alpha(theme.palette.primary.main, 0.22),
+            borderRadius: 3,
+          }}
         >
           <Stack
             direction={{ xs: 'column', sm: 'row' }}
@@ -972,7 +1049,6 @@ export const FileBrowser: React.FC = () => {
       {error && (
         <Alert
           severity="error"
-          sx={{ mb: 2 }}
           action={
             <Button color="inherit" size="small" onClick={() => void refetch()}>
               Retry
@@ -984,7 +1060,7 @@ export const FileBrowser: React.FC = () => {
       )}
 
       {data && visibleFiles.length === 0 && (
-        <Paper variant="outlined" sx={{ p: 4, mb: 2, textAlign: 'center' }}>
+        <Paper variant="outlined" sx={{ p: 4, textAlign: 'center', borderRadius: 3 }}>
           <Typography variant="h6" sx={{ mb: 1 }}>
             {isTrashView ? 'Trash is empty' : 'This folder is empty'}
           </Typography>
@@ -1039,9 +1115,14 @@ export const FileBrowser: React.FC = () => {
 
           <Paper
             variant="outlined"
-            sx={{ width: { xs: '100%', lg: 300 }, p: 2, borderRadius: 2, alignSelf: 'flex-start' }}
+            sx={{
+              width: { xs: '100%', lg: 300 },
+              p: 2,
+              borderRadius: 3,
+              alignSelf: 'flex-start',
+            }}
           >
-            <Typography variant="subtitle1" sx={{ fontWeight: 700, mb: 1 }}>
+            <Typography variant="subtitle1" sx={{ fontWeight: 600, mb: 1 }}>
               Details
             </Typography>
             <Divider sx={{ mb: 2 }} />
