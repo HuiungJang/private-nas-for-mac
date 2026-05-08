@@ -1,7 +1,6 @@
 package com.manas.backend.context.auth.infrastructure.jwt;
 
 import com.manas.backend.context.auth.application.port.out.LoadUserPort;
-import com.manas.backend.context.auth.domain.Role;
 import com.manas.backend.context.auth.domain.User;
 import com.manas.backend.context.auth.infrastructure.security.AuthenticatedUserPrincipal;
 import jakarta.servlet.FilterChain;
@@ -10,7 +9,6 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
 import java.util.List;
-import java.util.Set;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
@@ -46,10 +44,7 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                     return;
                 }
 
-                Set<Role> tokenRoles = tokenProvider.getRolesFromToken(jwt);
-                Set<Role> effectiveRoles = tokenRoles.isEmpty() ? domainUser.roles() : tokenRoles;
-
-                List<SimpleGrantedAuthority> authorities = effectiveRoles.stream()
+                List<SimpleGrantedAuthority> authorities = domainUser.roles().stream()
                         .map(role -> new SimpleGrantedAuthority("ROLE_" + role.name()))
                         .toList();
 
