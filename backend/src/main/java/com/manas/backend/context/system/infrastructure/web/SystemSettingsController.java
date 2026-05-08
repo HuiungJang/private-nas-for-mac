@@ -1,5 +1,6 @@
 package com.manas.backend.context.system.infrastructure.web;
 
+import com.manas.backend.common.security.ClientIpResolver;
 import com.manas.backend.context.system.application.port.in.GetSystemSettingsUseCase;
 import com.manas.backend.context.system.application.port.in.UpdateIpAccessCommand;
 import com.manas.backend.context.system.application.port.in.UpdateIpAccessUseCase;
@@ -13,7 +14,6 @@ import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
-import org.springframework.util.StringUtils;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -34,6 +34,7 @@ public class SystemSettingsController {
 
     private final UpdateIpAccessUseCase updateIpAccessUseCase;
 
+    private final ClientIpResolver clientIpResolver;
 
 
     @GetMapping
@@ -69,7 +70,7 @@ public class SystemSettingsController {
     public ResponseEntity<Void> updateIpAccess(@RequestBody IpAccessConfigDto request,
             HttpServletRequest servletRequest) {
 
-        String clientIp = getClientIp(servletRequest);
+        String clientIp = clientIpResolver.resolve(servletRequest);
 
         UpdateIpAccessCommand command = new UpdateIpAccessCommand(request.allowedSubnets(), clientIp);
 
@@ -79,22 +80,7 @@ public class SystemSettingsController {
 
     }
 
-    private String getClientIp(HttpServletRequest request) {
-
-        String xfHeader = request.getHeader("X-Forwarded-For");
-
-        if (StringUtils.hasText(xfHeader)) {
-
-            return xfHeader.split(",")[0].trim();
-
-        }
-
-        return request.getRemoteAddr();
-
-    }
-
 }
-
 
 
 

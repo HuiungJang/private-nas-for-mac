@@ -1,7 +1,9 @@
 package com.manas.backend.common.security;
 
 import jakarta.servlet.http.HttpServletRequest;
+import java.net.InetAddress;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
@@ -36,17 +38,25 @@ public class ClientIpResolver {
             return remoteAddr;
         }
 
-        String forwardedFor = request.getHeader("X-Forwarded-For");
-        if (!StringUtils.hasText(forwardedFor)) {
-            return remoteAddr;
+        List<String> forwardedChain = Collections.list(request.getHeaders("X-Forwarded-For")).stream()
+                .flatMap(header -> Arrays.stream(header.split(",")))
+                .map(String::trim)
+                .toList();
+
+        for (int i = forwardedChain.size() - 1; i >= 0; i--) {
+            String candidate = forwardedChain.get(i);
+            if (!StringUtils.hasText(candidate)) {
+                continue;
+            }
+            if (!isIpLiteral(candidate)) {
+                return remoteAddr;
+            }
+            if (!isTrustedProxy(candidate)) {
+                return candidate;
+            }
         }
 
-        String firstClientIp = forwardedFor.split(",")[0].trim();
-        if (!StringUtils.hasText(firstClientIp)) {
-            return remoteAddr;
-        }
-
-        return firstClientIp;
+        return remoteAddr;
     }
 
     private boolean isTrustedProxy(String remoteAddr) {
@@ -74,6 +84,16 @@ public class ClientIpResolver {
         } catch (Exception e) {
             log.warn("Ignoring invalid trusted proxy CIDR: {}", cidr);
             return null;
+        }
+    }
+
+    private boolean isIpLiteral(String value) {
+        try {
+            InetAddress.ofLiteral(value);
+            return true;
+        } catch (IllegalArgumentException e) {
+            log.debug("Ignoring malformed X-Forwarded-For address: {}", value);
+            return false;
         }
     }
 }
