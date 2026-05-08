@@ -5,6 +5,7 @@ GREEN='\033[0;32m'
 BLUE='\033[0;34m'
 RED='\033[0;31m'
 NC='\033[0m'
+MIN_OPERATOR_PASSWORD_LENGTH=15
 
 print_info() { echo -e "${BLUE}$1${NC}"; }
 print_ok() { echo -e "${GREEN}$1${NC}"; }
@@ -15,6 +16,82 @@ require_cmd() {
     print_err "Error: required command not found: $1"
     exit 1
   fi
+}
+
+normalize_password_for_policy() {
+  printf '%s' "$1" | awk '{$1=$1; print}' | tr '[:upper:]' '[:lower:]'
+}
+
+is_known_weak_password() {
+  local normalized
+  normalized=$(normalize_password_for_policy "$1")
+
+  case "$normalized" in
+    ""|admin|admin123|password|password123|changeme|change_me_now|changeit|default|letmein|private-nas|privatenas|nasadmin|replace_with_bcrypt_hash|replace_with_generated_bootstrap_password|replace_with_strong_password|replace_with_secure_password|replace_with_base64_secret)
+      return 0
+      ;;
+    *)
+      return 1
+      ;;
+  esac
+}
+
+validate_operator_password() {
+  local label="$1"
+  local password="$2"
+
+  if [[ -z "$password" ]]; then
+    print_err "${label} cannot be empty."
+    return 1
+  fi
+
+  if [[ "${#password}" -lt "$MIN_OPERATOR_PASSWORD_LENGTH" ]]; then
+    print_err "${label} must be at least ${MIN_OPERATOR_PASSWORD_LENGTH} characters."
+    return 1
+  fi
+
+  if is_known_weak_password "$password"; then
+    print_err "${label} must not be a known weak default or placeholder."
+    return 1
+  fi
+
+  return 0
+}
+
+generate_operator_password() {
+  openssl rand -hex 18
+}
+
+resolve_operator_password_value() {
+  local label="$1"
+  local entered_value="$2"
+  local generated_default="$3"
+  local result_var="$4"
+  local candidate
+
+  candidate=${entered_value:-$generated_default}
+  validate_operator_password "$label" "$candidate" || return 1
+  printf -v "$result_var" '%s' "$candidate"
+}
+
+prompt_operator_password() {
+  local label="$1"
+  local generated_default="$2"
+  local result_var="$3"
+  local entered_value resolved_value
+
+  if [[ ! -t 0 ]]; then
+    print_err "${label} requires interactive input. Create .env with a strong value before running non-interactively."
+    return 1
+  fi
+
+  while true; do
+    read -r -p "Enter ${label} [generated: ${generated_default}]: " entered_value
+    if resolve_operator_password_value "$label" "$entered_value" "$generated_default" resolved_value; then
+      printf -v "$result_var" '%s' "$resolved_value"
+      return 0
+    fi
+  done
 }
 
 ensure_env_file() {
@@ -35,8 +112,9 @@ ensure_env_file() {
   wg_easy_version=${wg_easy_version:-15}
 
 
-  read -r -p "Enter VPN Admin Password [admin123]: " wg_password
-  wg_password=${wg_password:-admin123}
+  local generated_wg_password
+  generated_wg_password=$(generate_operator_password)
+  prompt_operator_password "VPN Admin Password" "$generated_wg_password" wg_password
 
   print_info "Generating WireGuard admin password hash..."
   raw_hash=$(docker run --rm --entrypoint node ghcr.io/wg-easy/wg-easy \
@@ -67,8 +145,9 @@ ensure_env_file() {
   read -r -p "Enter frontend bind address [127.0.0.1]: " frontend_bind_address
   frontend_bind_address=${frontend_bind_address:-127.0.0.1}
 
-  read -r -p "Enter bootstrap admin password [change_me_now]: " bootstrap_admin_password
-  bootstrap_admin_password=${bootstrap_admin_password:-change_me_now}
+  local generated_bootstrap_admin_password
+  generated_bootstrap_admin_password=$(generate_operator_password)
+  prompt_operator_password "bootstrap admin password" "$generated_bootstrap_admin_password" bootstrap_admin_password
 
   local generated_jwt_secret
   generated_jwt_secret=$(openssl rand -base64 32)
@@ -122,6 +201,10 @@ validate_jwt_secret() {
   return 0
 }
 
+validate_bootstrap_admin_password_config() {
+  validate_operator_password "APP_SECURITY_BOOTSTRAP_ADMIN_PASSWORD" "$1"
+}
+
 preflight_security_checks() {
   print_info "Running security preflight checks..."
 
@@ -147,6 +230,11 @@ preflight_security_checks() {
 
   if [[ -z "$bootstrap_admin_password" ]]; then
     print_err "APP_SECURITY_BOOTSTRAP_ADMIN_PASSWORD is missing in .env"
+    exit 1
+  fi
+
+  if ! validate_bootstrap_admin_password_config "$bootstrap_admin_password"; then
+    print_err "Set APP_SECURITY_BOOTSTRAP_ADMIN_PASSWORD to a strong generated password or passphrase before starting."
     exit 1
   fi
 
@@ -205,4 +293,6 @@ main() {
   echo "WireGuard Port: 51820/udp"
 }
 
-main "$@"
+if [[ "${PRIVATE_NAS_TEST_SOURCE_ONLY:-0}" != "1" ]]; then
+  main "$@"
+fi

@@ -78,11 +78,11 @@ Detailed specifications and architectural decisions can be found in the `spec/` 
    cp .env.example .env
    ```
 2. Open `.env` and configure required security values:
-   - `APP_SECURITY_BOOTSTRAP_ADMIN_PASSWORD` (initial admin password)
+   - `APP_SECURITY_BOOTSTRAP_ADMIN_PASSWORD` (initial admin password; at least 15 characters and not a default/placeholder)
    - `JWT_SECRET` (Base64, decoded length >= 32 bytes)
    - `WG_HOST` (Public IP or DDNS)
    - `WG_EASY_VERSION` (pinned wg-easy image version)
-   - `WG_PASSWORD_HASH` (wg-easy admin password hash)
+   - `WG_PASSWORD_HASH` (wg-easy admin password hash; generate with `./start.sh` or another trusted bcrypt tool)
    - `NAS_USER`, `NAS_PASSWORD`, `NAS_DB` (PostgreSQL credentials)
    - `TRUSTED_PROXY_SUBNETS` (X-Forwarded-For를 신뢰할 프록시 CIDR 목록)
    - `FRONTEND_BIND_ADDRESS` (frontend host bind address, secure default: `127.0.0.1`)
@@ -102,11 +102,20 @@ Detailed specifications and architectural decisions can be found in the `spec/` 
    openssl rand -base64 32
    ```
 
+   Generate setup credentials:
+   ```bash
+   ./start.sh
+   ```
+   The setup script suggests random VPN and bootstrap admin passwords. Press Enter to accept a generated suggestion or
+   enter a stronger passphrase. Static defaults such as `admin123` and `change_me_now` are rejected, including during
+   preflight for existing `.env` files.
+
 ### Step 2: Start Services (with preflight checks)
 Run the startup script (recommended):
 ```bash
 ./start.sh
 ```
+If `.env` already exists, `./start.sh` skips prompts and validates configured secrets before Docker starts.
 
 Or run Docker directly (recommended with rebuild to avoid stale images):
 ```bash
