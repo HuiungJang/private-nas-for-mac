@@ -35,6 +35,25 @@ assert_no_secret_output() {
   esac
 }
 
+assert_password_sent_over_stdin_only() {
+  local password="$1"
+  local args_file="$2"
+  local stdin_file="$3"
+  local expected_image="$4"
+
+  [[ -f "$args_file" ]] || fail "docker argv was not recorded"
+  [[ -f "$stdin_file" ]] || fail "docker stdin was not recorded"
+
+  if grep -Fq "$password" "$args_file"; then
+    fail "raw password leaked into docker arguments"
+  fi
+
+  grep -Fq -- "run --rm -i --entrypoint node $expected_image" "$args_file" ||
+    fail "docker arguments did not use stdin hash helper with $expected_image"
+
+  [[ "$(cat "$stdin_file")" == "$password" ]] || fail "password was not sent over docker stdin"
+}
+
 make_stubs() {
   mkdir -p "$STUB_DIR"
 
@@ -46,7 +65,18 @@ SH
   cat > "$STUB_DIR/docker" <<'SH'
 #!/usr/bin/env bash
 if [[ "${1:-}" == "run" ]]; then
+  if [[ -n "${DOCKER_ARGS_FILE:-}" ]]; then
+    printf '%s\n' "$*" > "$DOCKER_ARGS_FILE"
+  fi
+  if [[ -n "${DOCKER_STDIN_FILE:-}" ]]; then
+    dd bs=1 of="$DOCKER_STDIN_FILE" 2>/dev/null
+  else
+    cat >/dev/null
+  fi
   printf '%s\n' '$2b$10$privateNasValidationHash'
+  exit 0
+fi
+if [[ "${1:-}" == "compose" && "${2:-}" == "version" ]]; then
   exit 0
 fi
 exit 0
@@ -57,12 +87,16 @@ SH
 
 start_creates_private_env_file() {
   local workdir="$TMP_ROOT/start-create"
+  local docker_args="$TMP_ROOT/start-create.docker.args"
+  local docker_stdin="$TMP_ROOT/start-create.docker.stdin"
   local output
 
   mkdir -p "$workdir"
   output="$(
     cd "$workdir"
     export PATH="$STUB_DIR:$PATH"
+    export DOCKER_ARGS_FILE="$docker_args"
+    export DOCKER_STDIN_FILE="$docker_stdin"
     export PRIVATE_NAS_SKIP_MAIN=1
     source "$REPO_ROOT/start.sh"
     umask 022
@@ -82,6 +116,11 @@ INPUT
   )"
 
   assert_no_secret_output "$output"
+  assert_password_sent_over_stdin_only \
+    "vpn-password" \
+    "$docker_args" \
+    "$docker_stdin" \
+    "ghcr.io/wg-easy/wg-easy:15"
   assert_mode "$workdir/.env" "600"
 }
 
@@ -146,23 +185,33 @@ start_cleans_jwt_temp_files() {
 
 private_nas_creates_private_config() {
   local home="$TMP_ROOT/private-home-create"
+  local docker_args="$TMP_ROOT/private-nas-create.docker.args"
+  local docker_stdin="$TMP_ROOT/private-nas-create.docker.stdin"
   local output
 
   mkdir -p "$home"
   output="$(
     export HOME="$home"
     export PATH="$STUB_DIR:$PATH"
+    export DOCKER_ARGS_FILE="$docker_args"
+    export DOCKER_STDIN_FILE="$docker_stdin"
     export PRIVATE_NAS_SKIP_MAIN=1
     source "$REPO_ROOT/bin/private-nas"
     umask 022
     setup <<INPUT
 vpn.example.test
+15
 vpn-password
 /Volumes
 INPUT
   )"
 
   assert_no_secret_output "$output"
+  assert_password_sent_over_stdin_only \
+    "vpn-password" \
+    "$docker_args" \
+    "$docker_stdin" \
+    "ghcr.io/wg-easy/wg-easy:15"
   assert_mode "$home/.config/private-nas" "700"
   assert_mode "$home/.config/private-nas/.env" "600"
 }
@@ -223,6 +272,24 @@ source_has_no_predictable_jwt_tmp_path() {
   fi
 }
 
+source_has_no_password_argv_hashing() {
+  if command -v rg >/dev/null 2>&1; then
+    rg -n 'process\.argv|docker run --rm --entrypoint node ghcr\.io/wg-easy/wg-easy' \
+      "$REPO_ROOT/start.sh" \
+      "$REPO_ROOT/bin/private-nas" \
+      "$REPO_ROOT/scripts/lib/wgeasy.sh" >/dev/null && \
+      fail "password hash generation still uses process argv"
+    return 0
+  fi
+
+  if grep -E -n 'process\.argv|docker run --rm --entrypoint node ghcr\.io/wg-easy/wg-easy' \
+    "$REPO_ROOT/start.sh" \
+    "$REPO_ROOT/bin/private-nas" \
+    "$REPO_ROOT/scripts/lib/wgeasy.sh" >/dev/null; then
+    fail "password hash generation still uses process argv"
+  fi
+}
+
 make_stubs
 start_creates_private_env_file
 start_tightens_existing_env_file
@@ -232,5 +299,6 @@ private_nas_creates_private_config
 private_nas_tightens_existing_config
 private_nas_rejects_symlink_env_file
 source_has_no_predictable_jwt_tmp_path
+source_has_no_password_argv_hashing
 
 echo "Secret file handling validation passed."
