@@ -1,7 +1,7 @@
 ---
 title: "fix: trusted proxy X-Forwarded-For handling"
 type: fix
-status: active
+status: completed
 date: 2026-05-08
 source: "/tmp/codex-security-scans/nas/644d83ed9108_20260508T122700Z/report.md"
 finding: "NAS-SEC-003"
@@ -152,7 +152,7 @@ Test matrix:
 - [x] Run Codex Security diff scan against main.
 - [x] Address scan findings introduced by this branch.
 - [x] Create compound solution doc.
-- [ ] Commit meaningful units and push `codex/nas-sec-003-trusted-proxy-xff`.
+- [x] Commit meaningful units and push `codex/nas-sec-003-trusted-proxy-xff`.
 
 ## Operational Validation
 
