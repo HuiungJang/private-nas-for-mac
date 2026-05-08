@@ -1,11 +1,16 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" >/dev/null 2>&1 && pwd)"
+
 GREEN='\033[0;32m'
 BLUE='\033[0;34m'
 RED='\033[0;31m'
 NC='\033[0m'
 MIN_OPERATOR_PASSWORD_LENGTH=15
+
+# shellcheck source=scripts/lib/wgeasy.sh
+source "$SCRIPT_DIR/scripts/lib/wgeasy.sh"
 
 print_info() { echo -e "${BLUE}$1${NC}"; }
 print_ok() { echo -e "${GREEN}$1${NC}"; }
@@ -111,15 +116,21 @@ ensure_env_file() {
   read -r -p "Enter wg-easy image version [15]: " wg_easy_version
   wg_easy_version=${wg_easy_version:-15}
 
+  if ! wgeasy_validate_version "$wg_easy_version"; then
+    return 1
+  fi
 
   local generated_wg_password
   generated_wg_password=$(generate_operator_password)
-  prompt_operator_password "VPN Admin Password" "$generated_wg_password" wg_password
+  prompt_operator_password "VPN Admin Password" "$generated_wg_password" wg_password || return 1
 
   print_info "Generating WireGuard admin password hash..."
-  raw_hash=$(docker run --rm --entrypoint node ghcr.io/wg-easy/wg-easy \
-    -e 'console.log(require("bcryptjs").hashSync(process.argv[1], 10))' "$wg_password")
-  wg_password_hash=$(echo "$raw_hash" | sed 's/\$/\$\$/g')
+  if ! wg_password_hash=$(wgeasy_generate_compose_password_hash "$wg_password" "$wg_easy_version"); then
+    unset wg_password
+    print_err "Failed to generate WireGuard admin password hash."
+    return 1
+  fi
+  unset wg_password
 
   local default_volumes
   if [[ "$OSTYPE" == darwin* ]]; then
@@ -225,6 +236,10 @@ preflight_security_checks() {
 
   if [[ -z "$wg_easy_version" ]]; then
     print_err "WG_EASY_VERSION is missing in .env"
+    exit 1
+  fi
+
+  if ! wgeasy_validate_version "$wg_easy_version"; then
     exit 1
   fi
 
