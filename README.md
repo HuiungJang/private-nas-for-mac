@@ -81,7 +81,7 @@ Detailed specifications and architectural decisions can be found in the `spec/` 
    - `APP_SECURITY_BOOTSTRAP_ADMIN_PASSWORD` (initial admin password)
    - `JWT_SECRET` (Base64, decoded length >= 32 bytes)
    - `WG_HOST` (Public IP or DDNS)
-   - `WG_EASY_VERSION` (pinned wg-easy image version)
+   - `WG_EASY_VERSION` (pinned wg-easy image version, optionally `tag@sha256:<digest>`)
    - `WG_PASSWORD_HASH` (wg-easy admin password hash)
    - `NAS_USER`, `NAS_PASSWORD`, `NAS_DB` (PostgreSQL credentials)
    - `TRUSTED_PROXY_SUBNETS` (X-Forwarded-For를 신뢰할 프록시 CIDR 목록)
@@ -101,6 +101,12 @@ Detailed specifications and architectural decisions can be found in the `spec/` 
    ```bash
    openssl rand -base64 32
    ```
+
+   wg-easy image pinning:
+   - Use a fixed tag such as `15` for reproducible major-version deploys.
+   - For immutable setup/runtime pinning, use `15@sha256:<64 hex chars>`.
+   - The startup helpers generate `WG_PASSWORD_HASH` with the selected `WG_EASY_VERSION` and pass the
+     raw VPN password over stdin rather than as a process argument.
 
 ### Step 2: Start Services (with preflight checks)
 Run the startup script (recommended):
@@ -169,7 +175,8 @@ APP_STORAGE_CACHE_DIR=/tmp/nas-cache
 - On your home router, **forward UDP port 51820** to your Mac's local IP address.
 - Do **not** forward port 80 publicly unless you explicitly intend to expose the frontend.
 - Keep `FRONTEND_BIND_ADDRESS=127.0.0.1` by default for safer local-only bind.
-- Keep `WG_EASY_VERSION` pinned. Upgrade by explicitly changing version, reviewing changelog, then redeploying.
+- Keep `WG_EASY_VERSION` pinned. For digest pins, upgrade by explicitly changing both tag and digest,
+  reviewing the changelog, then redeploying.
 
 ---
 *© 2026 Private NAS Project. Created with Vibe.*

@@ -60,6 +60,10 @@ cp .env.example .env
 - `NAS_USER`, `NAS_PASSWORD`, `NAS_DB`
 - `TRUSTED_PROXY_SUBNETS`
 
+`WG_EASY_VERSION`은 고정 태그(`15`) 또는 불변 digest pin(`15@sha256:<64 hex chars>`)을
+사용한다. `start.sh`와 `private-nas setup`은 이 값으로 선택된 wg-easy 이미지에서
+`WG_PASSWORD_HASH`를 생성하며, VPN 원문 비밀번호는 프로세스 인자가 아니라 stdin으로 전달한다.
+
 ### 실행
 ```bash
 ./start.sh
