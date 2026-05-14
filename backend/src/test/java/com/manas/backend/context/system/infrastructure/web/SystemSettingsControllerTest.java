@@ -1,6 +1,7 @@
 package com.manas.backend.context.system.infrastructure.web;
 
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -9,6 +10,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.manas.backend.common.security.ClientIpResolver;
 import com.manas.backend.context.system.application.port.in.GetSystemSettingsUseCase;
 import com.manas.backend.context.system.application.port.in.UpdateIpAccessUseCase;
 import com.manas.backend.context.system.application.port.in.UpdateThemeCommand;
@@ -38,13 +40,15 @@ class SystemSettingsControllerTest {
     private GetSystemSettingsUseCase getSystemSettingsUseCase;
     @Mock
     private UpdateIpAccessUseCase updateIpAccessUseCase;
+    @Mock
+    private ClientIpResolver clientIpResolver;
 
     private final ObjectMapper objectMapper = new ObjectMapper();
 
     @BeforeEach
     void setUp() {
         SystemSettingsController controller = new SystemSettingsController(updateThemeUseCase,
-                getSystemSettingsUseCase, updateIpAccessUseCase);
+                getSystemSettingsUseCase, updateIpAccessUseCase, clientIpResolver);
         mockMvc = MockMvcBuilders.standaloneSetup(controller).build();
     }
 
@@ -94,5 +98,24 @@ class SystemSettingsControllerTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.theme.mode").value("dark"))
                 .andExpect(jsonPath("$.theme.primaryColor").value("#000000"));
+    }
+
+    @Test
+    @DisplayName("Should update IP access with trusted resolver client IP")
+    void shouldUpdateIpAccessWithResolvedClientIp() throws Exception {
+        IpAccessConfigDto request = new IpAccessConfigDto(List.of("198.51.100.0/24"));
+        String json = objectMapper.writeValueAsString(request);
+
+        when(clientIpResolver.resolve(any())).thenReturn("198.51.100.20");
+
+        mockMvc.perform(put("/api/admin/settings/ip-access")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .header("X-Forwarded-For", "10.8.0.42, 198.51.100.20")
+                        .content(json))
+                .andExpect(status().isOk());
+
+        verify(updateIpAccessUseCase).updateIpAccess(argThat(command ->
+                command.allowedSubnets().equals(List.of("198.51.100.0/24"))
+                        && command.currentUserIp().equals("198.51.100.20")));
     }
 }
