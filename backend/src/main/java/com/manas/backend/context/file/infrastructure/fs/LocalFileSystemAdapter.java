@@ -10,10 +10,17 @@ import com.manas.backend.context.file.domain.FileNode;
 import com.manas.backend.context.file.domain.PathNode;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.URLConnection;
+import java.nio.channels.Channels;
+import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.FileStore;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -34,16 +41,18 @@ public class LocalFileSystemAdapter implements FileStoragePort {
     private final Path rootPath;
 
     public LocalFileSystemAdapter(@Value("${app.storage.root}") String rootPathString) {
-        this.rootPath = Paths.get(rootPathString).toAbsolutePath().normalize();
+        Path configuredRoot = Paths.get(rootPathString).toAbsolutePath().normalize();
+        try {
+            Files.createDirectories(configuredRoot);
+            this.rootPath = configuredRoot.toRealPath();
+        } catch (IOException e) {
+            throw new FileOperationException("Failed to initialize storage root", e);
+        }
     }
 
     @Override
     public void delete(String pathString, UUID userId) {
-        Path targetPath = resolveTarget(pathString);
-
-        if (!Files.exists(targetPath)) {
-            throw new ResourceNotFoundException("Path does not exist: " + targetPath);
-        }
+        Path targetPath = resolveExistingTarget(pathString, "Path does not exist").path();
 
         try {
             // TODO: Handle recursive delete if it's a directory?
@@ -58,23 +67,16 @@ public class LocalFileSystemAdapter implements FileStoragePort {
 
     @Override
     public void move(String sourcePathString, String destinationPathString, UUID userId) {
-        Path sourcePath = resolveTarget(sourcePathString);
-        Path destinationPath = resolveTarget(destinationPathString);
-
-        if (!Files.exists(sourcePath)) {
-            throw new ResourceNotFoundException("Source path does not exist: " + sourcePath);
-        }
-
-        if (Files.exists(destinationPath)) {
-            throw new IllegalArgumentException("Destination path already exists: " + destinationPath);
-        }
+        Path sourcePath = resolveExistingTarget(sourcePathString, "Source path does not exist").path();
+        Path destinationPath = resolveCreatableTarget(destinationPathString, "Destination path already exists");
 
         try {
-            // Create parent directories if they don't exist
-            Files.createDirectories(destinationPath.getParent());
+            createAndValidateParent(destinationPath);
 
             Files.move(sourcePath, destinationPath);
             log.info("User {} moved file from {} to {}", userId, sourcePath, destinationPath);
+        } catch (FileAlreadyExistsException e) {
+            throw new IllegalArgumentException("Destination path already exists: " + destinationPath, e);
         } catch (IOException e) {
             log.error("Failed to move file from {} to {}", sourcePath, destinationPath, e);
             throw new FileOperationException("Failed to move file: " + e.getMessage(), e);
@@ -83,15 +85,18 @@ public class LocalFileSystemAdapter implements FileStoragePort {
 
     @Override
     public void createDirectory(String pathString, UUID userId) {
-        Path targetPath = resolveTarget(pathString);
-
-        if (Files.exists(targetPath)) {
-            throw new IllegalArgumentException("Path already exists: " + targetPath);
-        }
+        Path targetPath = resolveCreatableTarget(pathString, "Path already exists");
 
         try {
+            validateCreatableParent(targetPath);
             Files.createDirectories(targetPath);
+            ResolvedPath createdPath = resolveExistingTarget(pathString, "Path does not exist");
+            if (!createdPath.attributes().isDirectory()) {
+                throw new IllegalArgumentException("Path is not a directory: " + targetPath);
+            }
             log.info("User {} created directory: {}", userId, targetPath);
+        } catch (SecurityException | IllegalArgumentException e) {
+            throw e;
         } catch (IOException e) {
             log.error("Failed to create directory: {}", targetPath, e);
             throw new FileOperationException("Failed to create directory", e);
@@ -100,16 +105,21 @@ public class LocalFileSystemAdapter implements FileStoragePort {
 
     @Override
     public void save(InputStream content, String pathString, long size, UUID userId) {
-        Path targetPath = resolveTarget(pathString);
-
-        if (Files.exists(targetPath)) {
-            throw new IllegalArgumentException("File already exists: " + targetPath);
-        }
+        Path targetPath = resolveCreatableTarget(pathString, "File already exists");
 
         try {
-            Files.createDirectories(targetPath.getParent());
-            Files.copy(content, targetPath);
+            createAndValidateParent(targetPath);
+            try (OutputStream outputStream = Files.newOutputStream(
+                    targetPath,
+                    StandardOpenOption.CREATE_NEW,
+                    StandardOpenOption.WRITE,
+                    LinkOption.NOFOLLOW_LINKS
+            )) {
+                content.transferTo(outputStream);
+            }
             log.info("User {} uploaded file: {} (Size: {})", userId, targetPath, size);
+        } catch (FileAlreadyExistsException e) {
+            throw new IllegalArgumentException("File already exists: " + targetPath, e);
         } catch (IOException e) {
             log.error("Failed to upload file to: {}", targetPath, e);
             throw new FileOperationException("Failed to upload file", e);
@@ -118,24 +128,26 @@ public class LocalFileSystemAdapter implements FileStoragePort {
 
     @Override
     public FileContent retrieve(String pathString, UUID userId) {
-        Path targetPath = resolveTarget(pathString);
+        ResolvedPath resolvedPath = resolveExistingTarget(pathString, "File does not exist");
+        Path targetPath = resolvedPath.path();
+        BasicFileAttributes attrs = resolvedPath.attributes();
 
-        if (!Files.exists(targetPath)) {
-            throw new ResourceNotFoundException("File does not exist: " + targetPath);
-        }
-
-        if (Files.isDirectory(targetPath)) {
+        if (attrs.isDirectory()) {
             throw new IllegalArgumentException("Path is a directory: " + targetPath);
         }
 
         try {
-            String contentType = Files.probeContentType(targetPath);
+            String fileName = targetPath.getFileName().toString();
+            String contentType = URLConnection.guessContentTypeFromName(fileName);
             if (contentType == null) {
                 contentType = "application/octet-stream";
             }
-            long size = Files.size(targetPath);
-            String fileName = targetPath.getFileName().toString();
-            InputStream inputStream = Files.newInputStream(targetPath);
+            long size = attrs.size();
+            InputStream inputStream = Channels.newInputStream(Files.newByteChannel(
+                    targetPath,
+                    StandardOpenOption.READ,
+                    LinkOption.NOFOLLOW_LINKS
+            ));
 
             log.info("User {} downloading file: {}", userId, targetPath);
 
@@ -179,7 +191,7 @@ public class LocalFileSystemAdapter implements FileStoragePort {
         );
     }
 
-    private Path resolveTarget(String pathString) {
+    private Path resolveLexicalTarget(String pathString) {
         if (pathString == null || pathString.isBlank()) {
             return rootPath;
         }
@@ -197,14 +209,126 @@ public class LocalFileSystemAdapter implements FileStoragePort {
         return targetPath;
     }
 
-    private Path resolveAndValidate(String pathString) {
-        Path targetPath = resolveTarget(pathString);
+    private ResolvedPath resolveExistingTarget(String pathString, String missingMessage) {
+        Path targetPath = resolveLexicalTarget(pathString);
+        BasicFileAttributes attrs = validateExistingPath(targetPath, missingMessage);
+        return new ResolvedPath(targetPath, attrs);
+    }
 
-        if (!Files.exists(targetPath)) {
-            throw new ResourceNotFoundException("Path does not exist: " + targetPath);
+    private Path resolveCreatableTarget(String pathString, String existingMessage) {
+        Path targetPath = resolveLexicalTarget(pathString);
+
+        if (targetPath.equals(rootPath)) {
+            throw new IllegalArgumentException(existingMessage + ": " + targetPath);
         }
 
-        if (!Files.isDirectory(targetPath)) {
+        validateCreatableParent(targetPath);
+
+        if (existsNoFollow(targetPath)) {
+            BasicFileAttributes attrs = readRequiredNoFollowAttributes(targetPath, existingMessage);
+            rejectIfSymlink(targetPath, attrs);
+            throw new IllegalArgumentException(existingMessage + ": " + targetPath);
+        }
+
+        return targetPath;
+    }
+
+    private BasicFileAttributes validateExistingPath(Path targetPath, String missingMessage) {
+        if (targetPath.equals(rootPath)) {
+            return readRequiredNoFollowAttributes(targetPath, missingMessage);
+        }
+
+        Path current = rootPath;
+        BasicFileAttributes attrs = null;
+
+        for (Path name : rootPath.relativize(targetPath)) {
+            current = current.resolve(name);
+            attrs = readRequiredNoFollowAttributes(current, missingMessage);
+            rejectIfSymlink(current, attrs);
+
+            if (!current.equals(targetPath) && !attrs.isDirectory()) {
+                throw new IllegalArgumentException("Path parent is not a directory: " + current);
+            }
+        }
+
+        return attrs;
+    }
+
+    private void validateCreatableParent(Path targetPath) {
+        Path parent = targetPath.getParent();
+        if (parent == null || !parent.startsWith(rootPath)) {
+            log.warn("Security alert: Invalid parent outside root for '{}'", targetPath);
+            throw new SecurityException("Access denied: Path is outside the allowed storage root.");
+        }
+
+        if (parent.equals(rootPath)) {
+            return;
+        }
+
+        Path current = rootPath;
+        for (Path name : rootPath.relativize(parent)) {
+            current = current.resolve(name);
+            BasicFileAttributes attrs;
+            try {
+                attrs = readNoFollowAttributes(current);
+            } catch (NoSuchFileException e) {
+                return;
+            } catch (IOException e) {
+                log.error("Failed to validate storage path parent: {}", current, e);
+                throw new FileOperationException("Failed to validate storage path", e);
+            }
+
+            rejectIfSymlink(current, attrs);
+            if (!attrs.isDirectory()) {
+                throw new IllegalArgumentException("Path parent is not a directory: " + current);
+            }
+        }
+    }
+
+    private void createAndValidateParent(Path targetPath) throws IOException {
+        Path parent = targetPath.getParent();
+        if (parent != null) {
+            validateCreatableParent(targetPath);
+            Files.createDirectories(parent);
+            BasicFileAttributes attrs = validateExistingPath(parent, "Path does not exist");
+            if (!attrs.isDirectory()) {
+                throw new IllegalArgumentException("Path parent is not a directory: " + parent);
+            }
+        }
+    }
+
+    private BasicFileAttributes readRequiredNoFollowAttributes(Path path, String missingMessage) {
+        try {
+            return readNoFollowAttributes(path);
+        } catch (NoSuchFileException e) {
+            throw new ResourceNotFoundException(missingMessage + ": " + path);
+        } catch (IOException e) {
+            log.error("Failed to read file metadata: {}", path, e);
+            throw new FileOperationException("Failed to read file metadata", e);
+        }
+    }
+
+    private BasicFileAttributes readNoFollowAttributes(Path path) throws IOException {
+        return Files.readAttributes(path, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+    }
+
+    private boolean existsNoFollow(Path path) {
+        return Files.exists(path, LinkOption.NOFOLLOW_LINKS);
+    }
+
+    private void rejectIfSymlink(Path path, BasicFileAttributes attrs) {
+        if (attrs.isSymbolicLink()) {
+            log.warn("Security alert: Symlink access attempt to '{}'", path);
+            throw new SecurityException("Access denied: Path contains a symbolic link.");
+        }
+    }
+
+    private Path resolveAndValidate(String pathString) {
+        ResolvedPath resolvedPath = resolveExistingTarget(pathString, "Path does not exist");
+        Path targetPath = resolvedPath.path();
+        BasicFileAttributes attrs = resolvedPath.attributes();
+
+        if (!attrs.isDirectory()) {
             throw new IllegalArgumentException("Path is not a directory: " + targetPath);
         }
 
@@ -336,7 +460,12 @@ public class LocalFileSystemAdapter implements FileStoragePort {
 
     private PathEntry toPathEntry(Path path) {
         try {
-            return new PathEntry(path, Files.isDirectory(path), null);
+            var attrs = readNoFollowAttributes(path);
+            if (attrs.isSymbolicLink()) {
+                log.warn("Skipping symbolic link '{}' in directory listing", path);
+                return null;
+            }
+            return new PathEntry(path, attrs.isDirectory(), null);
         } catch (Exception e) {
             log.warn("Skipping path '{}' due to metadata read error: {}", path, e.getMessage());
             return null;
@@ -345,7 +474,12 @@ public class LocalFileSystemAdapter implements FileStoragePort {
 
     private PathEntry toPathEntryWithModified(Path path) {
         try {
-            return new PathEntry(path, Files.isDirectory(path), Files.getLastModifiedTime(path).toInstant());
+            var attrs = readNoFollowAttributes(path);
+            if (attrs.isSymbolicLink()) {
+                log.warn("Skipping symbolic link '{}' in directory listing", path);
+                return null;
+            }
+            return new PathEntry(path, attrs.isDirectory(), attrs.lastModifiedTime().toInstant());
         } catch (Exception e) {
             log.warn("Skipping path '{}' due to metadata read error: {}", path, e.getMessage());
             return null;
@@ -354,7 +488,11 @@ public class LocalFileSystemAdapter implements FileStoragePort {
 
     private FileNode toFileNodeWithAttrs(Path path) {
         try {
-            var attrs = Files.readAttributes(path, BasicFileAttributes.class);
+            var attrs = readNoFollowAttributes(path);
+            if (attrs.isSymbolicLink()) {
+                log.warn("Skipping symbolic link '{}' in directory listing", path);
+                return null;
+            }
             return new FileNode(
                     path.getFileName().toString(),
                     toLogicalPath(path),
@@ -407,28 +545,29 @@ public class LocalFileSystemAdapter implements FileStoragePort {
 
     @Override
     public boolean exists(String pathString, UUID userId) {
-        Path targetPath = resolveTarget(pathString);
-        return Files.exists(targetPath);
+        Path targetPath = resolveLexicalTarget(pathString);
+        try {
+            validateExistingPath(targetPath, "Path does not exist");
+            return true;
+        } catch (ResourceNotFoundException | SecurityException e) {
+            return false;
+        }
     }
 
     @Override
     public long getFileSize(String pathString, UUID userId) {
-        Path targetPath = resolveTarget(pathString);
+        ResolvedPath resolvedPath = resolveExistingTarget(pathString, "File does not exist");
+        Path targetPath = resolvedPath.path();
+        BasicFileAttributes attrs = resolvedPath.attributes();
 
-        if (!Files.exists(targetPath)) {
-            throw new ResourceNotFoundException("File does not exist: " + targetPath);
-        }
-
-        if (Files.isDirectory(targetPath)) {
+        if (attrs.isDirectory()) {
             throw new IllegalArgumentException("Path is a directory: " + targetPath);
         }
 
-        try {
-            return Files.size(targetPath);
-        } catch (IOException e) {
-            log.error("Failed to get file size: {}", targetPath, e);
-            throw new FileOperationException("Failed to get file size", e);
-        }
+        return attrs.size();
+    }
+
+    private record ResolvedPath(Path path, BasicFileAttributes attributes) {
     }
 
     private record PathEntry(Path path, boolean isDirectory, Instant lastModified) {
