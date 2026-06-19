@@ -5,6 +5,7 @@
 
 ## 1) 인증/권한
 - JWT secret: Base64 decode >= 32 bytes
+- 초기 admin 비밀번호: static default 금지, 15자 이상, setup generated suggestion 권장
 - 초기 admin 비밀번호 강제 변경 정책 유지
 - principal/accessor 기반으로 인증 사용자 식별(클라이언트 입력 userId 신뢰 금지)
 
@@ -29,6 +30,7 @@
 
 ## 6) 점검 체크리스트
 - [ ] `.env`에 weak/default secret 없음
+- [ ] `APP_SECURITY_BOOTSTRAP_ADMIN_PASSWORD`가 `admin123`, `change_me_now`, placeholder 등이 아님
 - [ ] trusted proxies 과도 설정 없음
 - [ ] CORS wildcard 없음
 - [ ] healthcheck 공개 범위 최소화 유지

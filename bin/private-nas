@@ -12,6 +12,9 @@ while [ -h "$SOURCE" ]; do
 done
 INSTALL_DIR="$( cd -P "$( dirname "$SOURCE" )/.." >/dev/null 2>&1 && pwd )"
 
+# shellcheck source=scripts/lib/wgeasy.sh
+source "$INSTALL_DIR/scripts/lib/wgeasy.sh"
+
 # User Config Directory
 CONFIG_DIR="$HOME/.config/private-nas"
 ENV_FILE="$CONFIG_DIR/.env"
@@ -21,6 +24,14 @@ GREEN='\033[0;32m'
 BLUE='\033[0;34m'
 RED='\033[0;31m'
 NC='\033[0m'
+MIN_OPERATOR_PASSWORD_LENGTH=15
+
+require_cmd() {
+    if ! command -v "$1" &> /dev/null; then
+        echo -e "${RED}Error: required command not found: $1${NC}"
+        exit 1
+    fi
+}
 
 check_docker() {
     if ! command -v docker &> /dev/null; then
@@ -38,7 +49,107 @@ check_docker() {
     fi
 }
 
+normalize_password_for_policy() {
+    printf '%s' "$1" | awk '{$1=$1; print}' | tr '[:upper:]' '[:lower:]'
+}
+
+is_known_weak_password() {
+    local normalized
+    normalized=$(normalize_password_for_policy "$1")
+
+    case "$normalized" in
+        ""|admin|admin123|password|password123|changeme|change_me_now|changeit|default|letmein|private-nas|privatenas|nasadmin|replace_with_bcrypt_hash|replace_with_strong_password|replace_with_secure_password)
+            return 0
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+}
+
+validate_operator_password() {
+    local label="$1"
+    local password="$2"
+
+    if [[ -z "$password" ]]; then
+        echo -e "${RED}${label} cannot be empty.${NC}"
+        return 1
+    fi
+
+    if [[ "${#password}" -lt "$MIN_OPERATOR_PASSWORD_LENGTH" ]]; then
+        echo -e "${RED}${label} must be at least ${MIN_OPERATOR_PASSWORD_LENGTH} characters.${NC}"
+        return 1
+    fi
+
+    if is_known_weak_password "$password"; then
+        echo -e "${RED}${label} must not be a known weak default or placeholder.${NC}"
+        return 1
+    fi
+
+    return 0
+}
+
+generate_operator_password() {
+    openssl rand -hex 18
+}
+
+resolve_operator_password_value() {
+    local label="$1"
+    local entered_value="$2"
+    local generated_default="$3"
+    local result_var="$4"
+    local candidate
+
+    candidate=${entered_value:-$generated_default}
+    validate_operator_password "$label" "$candidate" || return 1
+    printf -v "$result_var" '%s' "$candidate"
+}
+
+prompt_operator_password() {
+    local label="$1"
+    local generated_default="$2"
+    local result_var="$3"
+    local entered_value resolved_value
+
+    if [[ ! -t 0 ]]; then
+        echo -e "${RED}${label} requires interactive input. Run private-nas setup in a terminal.${NC}"
+        return 1
+    fi
+
+    while true; do
+        read -p "Enter ${label} [generated: ${generated_default}]: " entered_value
+        if resolve_operator_password_value "$label" "$entered_value" "$generated_default" resolved_value; then
+            printf -v "$result_var" '%s' "$resolved_value"
+            return 0
+        fi
+    done
+}
+
+get_env_file_value() {
+    local key="$1"
+    awk -F'=' -v k="$key" '$1==k{print substr($0, index($0,"=")+1)}' "$ENV_FILE" | tail -n1
+}
+
+validate_env_config() {
+    if [ ! -f "$ENV_FILE" ]; then
+        echo -e "${RED}Configuration not found: $ENV_FILE${NC}"
+        return 1
+    fi
+
+    local wg_easy_version
+    wg_easy_version=$(get_env_file_value "WG_EASY_VERSION")
+
+    if [[ -z "$wg_easy_version" ]]; then
+        echo -e "${RED}WG_EASY_VERSION is missing in $ENV_FILE${NC}"
+        return 1
+    fi
+
+    wgeasy_validate_version "$wg_easy_version"
+}
+
 setup() {
+    require_cmd openssl
+    require_cmd docker
     mkdir -p "$CONFIG_DIR"
     
     if [ -f "$ENV_FILE" ]; then
@@ -54,15 +165,21 @@ setup() {
     DEFAULT_HOST=$(curl -s ifconfig.me || echo "localhost")
     read -p "Public IP/Hostname [${DEFAULT_HOST}]: " WG_HOST
     WG_HOST=${WG_HOST:-$DEFAULT_HOST}
+
+    read -p "wg-easy image version [15]: " WG_EASY_VERSION
+    WG_EASY_VERSION=${WG_EASY_VERSION:-15}
+    wgeasy_validate_version "$WG_EASY_VERSION" || return 1
     
-    read -p "VPN Admin Password [admin123]: " WG_PASSWORD
-    WG_PASSWORD=${WG_PASSWORD:-admin123}
+    GENERATED_WG_PASSWORD=$(generate_operator_password)
+    prompt_operator_password "VPN Admin Password" "$GENERATED_WG_PASSWORD" WG_PASSWORD || return 1
     
     echo "Generating password hash..."
-    # Generate bcrypt hash using node directly to ensure clean output
-    RAW_HASH=$(docker run --rm --entrypoint node ghcr.io/wg-easy/wg-easy -e 'console.log(require("bcryptjs").hashSync(process.argv[1], 10))' "$WG_PASSWORD")
-    # Escape $ characters for docker-compose (replace $ with $$)
-    WG_PASSWORD_HASH=$(echo "$RAW_HASH" | sed 's/\$/\$\$/g')
+    if ! WG_PASSWORD_HASH=$(wgeasy_generate_compose_password_hash "$WG_PASSWORD" "$WG_EASY_VERSION"); then
+        unset WG_PASSWORD
+        echo -e "${RED}Failed to generate WireGuard admin password hash.${NC}"
+        return 1
+    fi
+    unset WG_PASSWORD
     
     if [[ "$OSTYPE" == "darwin"* ]]; then
         DEFAULT_VOLUMES="/Volumes"
@@ -74,6 +191,7 @@ setup() {
     
     cat > "$ENV_FILE" <<EOF
 WG_HOST=${WG_HOST}
+WG_EASY_VERSION=${WG_EASY_VERSION}
 WG_PASSWORD_HASH=${WG_PASSWORD_HASH}
 HOST_VOLUMES_PATH=${HOST_VOLUMES_PATH}
 EOF
@@ -84,8 +202,9 @@ start() {
     check_docker
     if [ ! -f "$ENV_FILE" ]; then
         echo "Configuration not found. Running setup..."
-        setup
+        setup || exit 1
     fi
+    validate_env_config || exit 1
     
     echo -e "${BLUE}Starting Private NAS...${NC}"
     # Use project docker-compose but user env file
@@ -97,12 +216,16 @@ start() {
 }
 
 stop() {
+    check_docker
+    validate_env_config || exit 1
     echo -e "${BLUE}Stopping Private NAS...${NC}"
     cd "$INSTALL_DIR" && $COMPOSE_CMD --env-file "$ENV_FILE" down
     echo -e "${GREEN}Stopped.${NC}"
 }
 
 logs() {
+    check_docker
+    validate_env_config || exit 1
     cd "$INSTALL_DIR" && $COMPOSE_CMD --env-file "$ENV_FILE" logs -f
 }
 
@@ -116,24 +239,30 @@ help() {
     echo "  setup   - Reconfigure settings"
 }
 
-case "$1" in
-    start)
-        start
-        ;;
-    stop)
-        stop
-        ;;
-    restart)
-        stop
-        start
-        ;;
-    logs)
-        logs
-        ;;
-    setup)
-        setup
-        ;;
-    *)
-        help
-        ;;
-esac
+main() {
+    case "${1:-}" in
+        start)
+            start
+            ;;
+        stop)
+            stop
+            ;;
+        restart)
+            stop
+            start
+            ;;
+        logs)
+            logs
+            ;;
+        setup)
+            setup
+            ;;
+        *)
+            help
+            ;;
+    esac
+}
+
+if [[ "${PRIVATE_NAS_TEST_SOURCE_ONLY:-0}" != "1" ]]; then
+    main "$@"
+fi

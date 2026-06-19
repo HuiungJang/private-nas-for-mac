@@ -60,6 +60,12 @@ cp .env.example .env
 - `NAS_USER`, `NAS_PASSWORD`, `NAS_DB`
 - `TRUSTED_PROXY_SUBNETS`
 
+부트스트랩 자격증명 정책:
+- `./start.sh`는 VPN admin과 bootstrap admin 비밀번호에 대해 random suggestion을 제시합니다.
+- Enter를 누르면 표시된 generated value를 사용하며, `admin123`, `change_me_now` 같은 static default는 거부됩니다.
+- 기존 `.env`도 preflight에서 weak/default bootstrap admin password를 거부합니다.
+- 초기 `admin` 계정은 생성 후 첫 로그인에서 password change가 계속 강제됩니다.
+
 ### 실행
 ```bash
 ./start.sh
