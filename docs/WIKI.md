@@ -52,6 +52,7 @@ Private NAS for Mac은 macOS + 외장 스토리지를 개인 클라우드처럼 
 ### 사전 준비
 ```bash
 cp .env.example .env
+chmod 600 .env
 ```
 `.env`에 필수 값 설정:
 - `APP_SECURITY_BOOTSTRAP_ADMIN_PASSWORD`
@@ -59,6 +60,10 @@ cp .env.example .env
 - `WG_HOST`, `WG_PASSWORD_HASH`, `WG_EASY_VERSION`
 - `NAS_USER`, `NAS_PASSWORD`, `NAS_DB`
 - `TRUSTED_PROXY_SUBNETS`
+
+`.env`는 DB/VPN/JWT secret을 포함하므로 로컬 소유자만 읽을 수 있는 `0600` 권한을 유지합니다.
+`private-nas` CLI를 사용할 때는 `$HOME/.config/private-nas` 디렉터리는 `0700`,
+그 안의 `.env`는 `0600`이어야 합니다.
 
 ### 실행
 ```bash

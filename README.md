@@ -76,6 +76,7 @@ Detailed specifications and architectural decisions can be found in the `spec/` 
 1. Copy the example environment file:
    ```bash
    cp .env.example .env
+   chmod 600 .env
    ```
 2. Open `.env` and configure required security values:
    - `APP_SECURITY_BOOTSTRAP_ADMIN_PASSWORD` (initial admin password)
@@ -101,6 +102,11 @@ Detailed specifications and architectural decisions can be found in the `spec/` 
    ```bash
    openssl rand -base64 32
    ```
+
+   `./start.sh` enforces `0600` permissions for `.env` before Docker Compose reads it. If you manage
+   the file manually, keep it readable only by the local owner because it contains database, VPN, and
+   JWT secrets. The `private-nas` CLI stores its config in `$HOME/.config/private-nas`, which should
+   remain `0700`, with `$HOME/.config/private-nas/.env` set to `0600`.
 
 ### Step 2: Start Services (with preflight checks)
 Run the startup script (recommended):

@@ -12,6 +12,9 @@ while [ -h "$SOURCE" ]; do
 done
 INSTALL_DIR="$( cd -P "$( dirname "$SOURCE" )/.." >/dev/null 2>&1 && pwd )"
 
+# shellcheck source=scripts/lib/wgeasy.sh
+source "$INSTALL_DIR/scripts/lib/wgeasy.sh"
+
 # User Config Directory
 CONFIG_DIR="$HOME/.config/private-nas"
 ENV_FILE="$CONFIG_DIR/.env"
@@ -22,9 +25,63 @@ BLUE='\033[0;34m'
 RED='\033[0;31m'
 NC='\033[0m'
 
+print_err() {
+    echo -e "${RED}$1${NC}"
+}
+
+reject_symlink_target() {
+    local path="$1"
+
+    if [ -L "$path" ]; then
+        print_err "Refusing to use symlinked secret file: $path"
+        return 1
+    fi
+}
+
+ensure_private_config_dir() {
+    if [ -L "$CONFIG_DIR" ]; then
+        print_err "Refusing to use symlinked config directory: $CONFIG_DIR"
+        return 1
+    fi
+
+    if [ -e "$CONFIG_DIR" ] && [ ! -d "$CONFIG_DIR" ]; then
+        print_err "Config path exists but is not a directory: $CONFIG_DIR"
+        return 1
+    fi
+
+    mkdir -p "$CONFIG_DIR" || return 1
+    chmod 700 "$CONFIG_DIR" || return 1
+}
+
+ensure_private_env_file_permissions() {
+    reject_symlink_target "$ENV_FILE" || return 1
+
+    if [ -f "$ENV_FILE" ]; then
+        chmod 600 "$ENV_FILE" || return 1
+    fi
+}
+
+get_env_file_value() {
+    local key="$1"
+    awk -F'=' -v k="$key" '$1==k{print substr($0, index($0,"=")+1)}' "$ENV_FILE" | tail -n1
+}
+
+validate_existing_config() {
+    local wg_easy_version
+
+    wg_easy_version="$(get_env_file_value "WG_EASY_VERSION")"
+
+    if [ -z "$wg_easy_version" ]; then
+        print_err "WG_EASY_VERSION is missing in $ENV_FILE"
+        return 1
+    fi
+
+    wgeasy_validate_version "$wg_easy_version" || return 1
+}
+
 check_docker() {
     if ! command -v docker &> /dev/null; then
-        echo -e "${RED}Error: Docker is not installed.${NC}"
+        print_err "Error: Docker is not installed."
         exit 1
     fi
     
@@ -33,13 +90,14 @@ check_docker() {
     elif command -v docker-compose &> /dev/null; then
         COMPOSE_CMD="docker-compose"
     else
-        echo -e "${RED}Error: docker-compose plugin not found.${NC}"
+        print_err "Error: docker-compose plugin not found."
         exit 1
     fi
 }
 
 setup() {
-    mkdir -p "$CONFIG_DIR"
+    ensure_private_config_dir || return 1
+    ensure_private_env_file_permissions || return 1
     
     if [ -f "$ENV_FILE" ]; then
         read -p "Config exists. Overwrite? [y/N]: " overwrite
@@ -54,15 +112,20 @@ setup() {
     DEFAULT_HOST=$(curl -s ifconfig.me || echo "localhost")
     read -p "Public IP/Hostname [${DEFAULT_HOST}]: " WG_HOST
     WG_HOST=${WG_HOST:-$DEFAULT_HOST}
+
+    read -p "wg-easy image version [15]: " WG_EASY_VERSION
+    WG_EASY_VERSION=${WG_EASY_VERSION:-15}
+    wgeasy_validate_version "$WG_EASY_VERSION" || return 1
     
     read -p "VPN Admin Password [admin123]: " WG_PASSWORD
     WG_PASSWORD=${WG_PASSWORD:-admin123}
     
     echo "Generating password hash..."
-    # Generate bcrypt hash using node directly to ensure clean output
-    RAW_HASH=$(docker run --rm --entrypoint node ghcr.io/wg-easy/wg-easy -e 'console.log(require("bcryptjs").hashSync(process.argv[1], 10))' "$WG_PASSWORD")
-    # Escape $ characters for docker-compose (replace $ with $$)
-    WG_PASSWORD_HASH=$(echo "$RAW_HASH" | sed 's/\$/\$\$/g')
+    if ! WG_PASSWORD_HASH=$(wgeasy_generate_compose_password_hash "$WG_PASSWORD" "$WG_EASY_VERSION"); then
+        unset WG_PASSWORD
+        return 1
+    fi
+    unset WG_PASSWORD
     
     if [[ "$OSTYPE" == "darwin"* ]]; then
         DEFAULT_VOLUMES="/Volumes"
@@ -72,20 +135,49 @@ setup() {
     read -p "Host Path to share [${DEFAULT_VOLUMES}]: " HOST_VOLUMES_PATH
     HOST_VOLUMES_PATH=${HOST_VOLUMES_PATH:-$DEFAULT_VOLUMES}
     
-    cat > "$ENV_FILE" <<EOF
+    local env_tmp
+    env_tmp=$(mktemp "$CONFIG_DIR/.env.tmp.XXXXXX") || return 1
+    chmod 600 "$env_tmp" || {
+        rm -f "$env_tmp"
+        return 1
+    }
+
+    if ! cat > "$env_tmp" <<EOF
 WG_HOST=${WG_HOST}
+WG_EASY_VERSION=${WG_EASY_VERSION}
 WG_PASSWORD_HASH=${WG_PASSWORD_HASH}
 HOST_VOLUMES_PATH=${HOST_VOLUMES_PATH}
 EOF
+    then
+        rm -f "$env_tmp"
+        return 1
+    fi
+
+    if [ -L "$ENV_FILE" ]; then
+        rm -f "$env_tmp"
+        print_err "Refusing to replace symlinked secret file: $ENV_FILE"
+        return 1
+    fi
+
+    mv -f "$env_tmp" "$ENV_FILE" || {
+        rm -f "$env_tmp"
+        return 1
+    }
+    chmod 600 "$ENV_FILE" || return 1
+
     echo -e "${GREEN}Configuration saved to $ENV_FILE${NC}"
 }
 
 start() {
     check_docker
+    ensure_private_config_dir || exit 1
+    ensure_private_env_file_permissions || exit 1
+
     if [ ! -f "$ENV_FILE" ]; then
         echo "Configuration not found. Running setup..."
-        setup
+        setup || exit 1
     fi
+    validate_existing_config || exit 1
     
     echo -e "${BLUE}Starting Private NAS...${NC}"
     # Use project docker-compose but user env file
@@ -96,13 +188,28 @@ start() {
     echo "VPN Admin: http://localhost:51821"
 }
 
+prepare_existing_config() {
+    check_docker
+    ensure_private_config_dir || exit 1
+    ensure_private_env_file_permissions || exit 1
+
+    if [ ! -f "$ENV_FILE" ]; then
+        print_err "Configuration not found. Run 'private-nas setup' first."
+        exit 1
+    fi
+
+    validate_existing_config || exit 1
+}
+
 stop() {
+    prepare_existing_config
     echo -e "${BLUE}Stopping Private NAS...${NC}"
     cd "$INSTALL_DIR" && $COMPOSE_CMD --env-file "$ENV_FILE" down
     echo -e "${GREEN}Stopped.${NC}"
 }
 
 logs() {
+    prepare_existing_config
     cd "$INSTALL_DIR" && $COMPOSE_CMD --env-file "$ENV_FILE" logs -f
 }
 
@@ -116,24 +223,30 @@ help() {
     echo "  setup   - Reconfigure settings"
 }
 
-case "$1" in
-    start)
-        start
-        ;;
-    stop)
-        stop
-        ;;
-    restart)
-        stop
-        start
-        ;;
-    logs)
-        logs
-        ;;
-    setup)
-        setup
-        ;;
-    *)
-        help
-        ;;
-esac
+main() {
+    case "${1:-}" in
+        start)
+            start
+            ;;
+        stop)
+            stop
+            ;;
+        restart)
+            stop
+            start
+            ;;
+        logs)
+            logs
+            ;;
+        setup)
+            setup
+            ;;
+        *)
+            help
+            ;;
+    esac
+}
+
+if [ "${PRIVATE_NAS_SKIP_MAIN:-0}" != "1" ]; then
+    main "$@"
+fi

@@ -6,6 +6,11 @@ BLUE='\033[0;34m'
 RED='\033[0;31m'
 NC='\033[0m'
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" >/dev/null 2>&1 && pwd)"
+
+# shellcheck source=scripts/lib/wgeasy.sh
+source "$SCRIPT_DIR/scripts/lib/wgeasy.sh"
+
 print_info() { echo -e "${BLUE}$1${NC}"; }
 print_ok() { echo -e "${GREEN}$1${NC}"; }
 print_err() { echo -e "${RED}$1${NC}"; }
@@ -17,7 +22,28 @@ require_cmd() {
   fi
 }
 
+reject_symlink_target() {
+  local path="$1"
+
+  if [[ -L "$path" ]]; then
+    print_err "Refusing to use symlinked secret file: $path"
+    return 1
+  fi
+}
+
+ensure_private_env_file_permissions() {
+  local path="$1"
+
+  reject_symlink_target "$path" || return 1
+
+  if [[ -f "$path" ]]; then
+    chmod 600 "$path"
+  fi
+}
+
 ensure_env_file() {
+  ensure_private_env_file_permissions ".env" || return 1
+
   if [[ -f .env ]]; then
     print_ok ".env exists, skipping interactive setup."
     return
@@ -34,14 +60,17 @@ ensure_env_file() {
   read -r -p "Enter wg-easy image version [15]: " wg_easy_version
   wg_easy_version=${wg_easy_version:-15}
 
+  wgeasy_validate_version "$wg_easy_version" || return 1
 
   read -r -p "Enter VPN Admin Password [admin123]: " wg_password
   wg_password=${wg_password:-admin123}
 
   print_info "Generating WireGuard admin password hash..."
-  raw_hash=$(docker run --rm --entrypoint node ghcr.io/wg-easy/wg-easy \
-    -e 'console.log(require("bcryptjs").hashSync(process.argv[1], 10))' "$wg_password")
-  wg_password_hash=$(echo "$raw_hash" | sed 's/\$/\$\$/g')
+  if ! wg_password_hash=$(wgeasy_generate_compose_password_hash "$wg_password" "$wg_easy_version"); then
+    unset wg_password
+    return 1
+  fi
+  unset wg_password
 
   local default_volumes
   if [[ "$OSTYPE" == darwin* ]]; then
@@ -75,7 +104,11 @@ ensure_env_file() {
   read -r -p "Enter JWT_SECRET (Base64, >=32 decoded bytes) [auto-generated]: " jwt_secret
   jwt_secret=${jwt_secret:-$generated_jwt_secret}
 
-  cat > .env <<EOF
+  local env_tmp
+  env_tmp=$(mktemp ".env.tmp.XXXXXX")
+  chmod 600 "$env_tmp"
+
+  if ! cat > "$env_tmp" <<EOF
 WG_HOST=${wg_host}
 WG_EASY_VERSION=${wg_easy_version}
 WG_PASSWORD_HASH=${wg_password_hash}
@@ -88,6 +121,22 @@ JWT_SECRET=${jwt_secret}
 TRUSTED_PROXY_SUBNETS=127.0.0.1/32,::1/128
 FRONTEND_BIND_ADDRESS=${frontend_bind_address}
 EOF
+  then
+    rm -f "$env_tmp"
+    return 1
+  fi
+
+  if [[ -L .env ]]; then
+    rm -f "$env_tmp"
+    print_err "Refusing to replace symlinked secret file: .env"
+    return 1
+  fi
+
+  mv -f "$env_tmp" .env || {
+    rm -f "$env_tmp"
+    return 1
+  }
+  chmod 600 .env
 
   print_ok ".env created."
 }
@@ -97,33 +146,40 @@ get_env_value() {
   awk -F'=' -v k="$key" '$1==k{print substr($0, index($0,"=")+1)}' .env | tail -n1
 }
 
-validate_jwt_secret() {
+validate_jwt_secret() (
   local jwt_secret="$1"
 
   if [[ -z "$jwt_secret" ]]; then
     print_err "JWT_SECRET is missing in .env"
-    return 1
+    exit 1
   fi
 
-  if ! printf '%s' "$jwt_secret" | openssl base64 -d -A >/tmp/nas_jwt_secret.bin 2>/dev/null; then
+  local jwt_tmp_dir jwt_tmp_file
+  jwt_tmp_dir=$(mktemp -d "${TMPDIR:-/tmp}/nas-jwt.XXXXXX")
+  trap 'rm -rf "$jwt_tmp_dir"' EXIT
+  chmod 700 "$jwt_tmp_dir"
+  jwt_tmp_file="$jwt_tmp_dir/secret.bin"
+
+  if ! (umask 077 && printf '%s' "$jwt_secret" | openssl base64 -d -A >"$jwt_tmp_file" 2>/dev/null); then
     print_err "JWT_SECRET must be valid Base64"
-    return 1
+    exit 1
   fi
+  chmod 600 "$jwt_tmp_file"
 
   local decoded_len
-  decoded_len=$(wc -c </tmp/nas_jwt_secret.bin | tr -d ' ')
-  rm -f /tmp/nas_jwt_secret.bin
+  decoded_len=$(wc -c <"$jwt_tmp_file" | tr -d ' ')
 
   if [[ "$decoded_len" -lt 32 ]]; then
     print_err "JWT_SECRET decode length must be at least 32 bytes (current: ${decoded_len})"
-    return 1
+    exit 1
   fi
 
-  return 0
-}
+  exit 0
+)
 
 preflight_security_checks() {
   print_info "Running security preflight checks..."
+  ensure_private_env_file_permissions ".env" || exit 1
 
   local wg_password_hash bootstrap_admin_password jwt_secret frontend_bind_address nas_user nas_password nas_db wg_easy_version
   wg_password_hash=$(get_env_value "WG_PASSWORD_HASH")
@@ -142,6 +198,10 @@ preflight_security_checks() {
 
   if [[ -z "$wg_easy_version" ]]; then
     print_err "WG_EASY_VERSION is missing in .env"
+    exit 1
+  fi
+
+  if ! wgeasy_validate_version "$wg_easy_version"; then
     exit 1
   fi
 
@@ -205,4 +265,6 @@ main() {
   echo "WireGuard Port: 51820/udp"
 }
 
-main "$@"
+if [[ "${PRIVATE_NAS_SKIP_MAIN:-0}" != "1" ]]; then
+  main "$@"
+fi
